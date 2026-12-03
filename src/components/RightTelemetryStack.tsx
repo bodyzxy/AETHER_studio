@@ -19,10 +19,13 @@ interface RightTelemetryStackProps {
   onJumpToTool: (tab: ToolDockTab) => void;
 }
 
+type ScopeMode = 'parade' | 'waveform' | 'histogram';
+
 const KIND_TO_DOCK: Record<NodeKind, ToolDockTab> = {
   primary: 'light',
   balance: 'balance',
   curve: 'curves',
+  hsl: 'hsl',
   lut: 'lut',
   window: 'mask',
 };
@@ -40,9 +43,10 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
   onOpenNodeGraph,
   onJumpToTool,
 }) => {
-  const paradeRef = useRef<HTMLCanvasElement | null>(null);
+  const mainScopeRef = useRef<HTMLCanvasElement | null>(null);
   const vectorRef = useRef<HTMLCanvasElement | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [scopeMode, setScopeMode] = useState<ScopeMode>('parade');
 
   const activePathIds = useMemo(
     () => compileDagPlan(nodes, outputInputIds).activePathIds,
@@ -52,7 +56,7 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
   useEffect(() => {
     if (!scopes) return;
 
-    const pc = paradeRef.current;
+    const pc = mainScopeRef.current;
     if (pc) {
       const ctx = pc.getContext('2d');
       if (ctx) {
@@ -64,36 +68,71 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
 
         ctx.strokeStyle = 'rgba(255,255,255,0.09)';
         ctx.lineWidth = 1;
-        for (const frac of [0.2, 0.5, 0.8]) {
+        for (const frac of [0.25, 0.5, 0.75]) {
           ctx.beginPath();
           ctx.moveTo(0, h * frac);
           ctx.lineTo(w, h * frac);
           ctx.stroke();
         }
-        ctx.beginPath();
-        ctx.moveTo(w / 3, 0);
-        ctx.lineTo(w / 3, h);
-        ctx.moveTo((w * 2) / 3, 0);
-        ctx.lineTo((w * 2) / 3, h);
-        ctx.stroke();
 
-        const drawChannel = (arr: Uint8Array, offsetX: number, color: string) => {
-          const cw = w / 3;
-          ctx.strokeStyle = color;
-          ctx.lineWidth = 1.4;
+        if (scopeMode === 'parade') {
           ctx.beginPath();
-          for (let i = 0; i < arr.length; i++) {
-            const x = offsetX + (i / arr.length) * cw;
-            const y = h - (arr[i] / 255) * (h - 10) - 5;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
+          ctx.moveTo(w / 3, 0);
+          ctx.lineTo(w / 3, h);
+          ctx.moveTo((w * 2) / 3, 0);
+          ctx.lineTo((w * 2) / 3, h);
           ctx.stroke();
-        };
 
-        drawChannel(scopes.paradeR, 0, 'rgba(248, 64, 80, 0.92)');
-        drawChannel(scopes.paradeG, w / 3, 'rgba(72, 224, 134, 0.90)');
-        drawChannel(scopes.paradeB, (w * 2) / 3, 'rgba(88, 168, 255, 0.92)');
+          const drawChannel = (arr: Uint8Array, offsetX: number, color: string) => {
+            const cw = w / 3;
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            for (let i = 0; i < arr.length; i++) {
+              const x = offsetX + (i / arr.length) * cw;
+              const y = h - (arr[i] / 255) * (h - 10) - 5;
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+          };
+          drawChannel(scopes.paradeR, 0, 'rgba(248, 64, 80, 0.92)');
+          drawChannel(scopes.paradeG, w / 3, 'rgba(72, 224, 134, 0.90)');
+          drawChannel(scopes.paradeB, (w * 2) / 3, 'rgba(88, 168, 255, 0.92)');
+        } else if (scopeMode === 'waveform') {
+          const sw = scopes.width;
+          const sh = scopes.height;
+          for (let y = 0; y < sh; y++) {
+            for (let x = 0; x < sw; x++) {
+              const val = scopes.waveformBins[y * sw + x];
+              if (val > 0) {
+                const alpha = Math.min(1, val / 160);
+                ctx.fillStyle = `rgba(176, 238, 210, ${alpha.toFixed(2)})`;
+                ctx.fillRect((x / sw) * w, (y / sh) * h, Math.max(1.5, w / sw), Math.max(1.5, h / sh));
+              }
+            }
+          }
+        } else {
+          const drawHist = (arr: Uint8Array, fill: string, stroke: string) => {
+            ctx.fillStyle = fill;
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(0, h);
+            for (let i = 0; i < arr.length; i++) {
+              const x = (i / (arr.length - 1)) * w;
+              const y = h - (arr[i] / 255) * (h - 8);
+              ctx.lineTo(x, y);
+            }
+            ctx.lineTo(w, h);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          };
+          drawHist(scopes.histR, 'rgba(248, 64, 80, 0.28)', 'rgba(248, 64, 80, 0.9)');
+          drawHist(scopes.histG, 'rgba(72, 224, 134, 0.25)', 'rgba(72, 224, 134, 0.85)');
+          drawHist(scopes.histB, 'rgba(88, 168, 255, 0.28)', 'rgba(88, 168, 255, 0.9)');
+        }
       }
     }
 
@@ -139,7 +178,7 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
         }
       }
     }
-  }, [scopes]);
+  }, [scopeMode, scopes]);
 
   return (
     <aside
@@ -154,17 +193,40 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
       <div className="glass-panel" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: 11.5, fontWeight: 650 }}>光学示波器</span>
-          <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
-            PARADE · VEC
-          </span>
+          <div style={{ display: 'flex', gap: 3 }}>
+            {(
+              [
+                ['parade', 'Parade'],
+                ['waveform', '波形'],
+                ['histogram', '直方图'],
+              ] as [ScopeMode, string][]
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                onClick={() => setScopeMode(m)}
+                style={{
+                  padding: '2px 6px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: scopeMode === m ? '#df1b2f' : 'rgba(148,163,184,0.2)',
+                  color: scopeMode === m ? '#fff' : '#4a5565',
+                  fontSize: 9.5,
+                  fontWeight: 650,
+                  cursor: 'pointer',
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <canvas
-            ref={paradeRef}
-            width={148}
-            height={86}
-            style={{ flex: 1, height: 86, borderRadius: 12, border: '1px solid rgba(255,255,255,0.2)', display: 'block' }}
+            ref={mainScopeRef}
+            width={150}
+            height={88}
+            style={{ flex: 1, height: 88, borderRadius: 12, border: '1px solid rgba(255,255,255,0.2)', display: 'block' }}
           />
           <canvas
             ref={vectorRef}
@@ -195,10 +257,7 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
             </span>
           </div>
 
-          <GlassButton
-            onClick={() => setAddMenuOpen((v) => !v)}
-            style={{ padding: '4px 9px', fontSize: 11 }}
-          >
+          <GlassButton onClick={() => setAddMenuOpen((v) => !v)} style={{ padding: '4px 9px', fontSize: 11 }}>
             <Plus size={12} />
             <span>新建层</span>
           </GlassButton>
@@ -220,6 +279,7 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
               [
                 ['primary', '+ 曝光平衡'],
                 ['curve', '+ 电影曲线'],
+                ['hsl', '+ HSL 二级'],
                 ['lut', '+ 胶片 LUT'],
                 ['window', '+ 局部遮罩'],
               ] as [NodeKind, string][]

@@ -33,6 +33,7 @@ const NODE_PICKER_ITEMS: { kind: NodeKind; label: string; desc: string }[] = [
   { kind: 'primary', label: '曝光平衡', desc: '曝光 / 反差 / 高光阴影' },
   { kind: 'balance', label: '色彩平衡', desc: '色温 / 色调 / 色轮' },
   { kind: 'curve', label: '电影曲线', desc: '5 点样条曲线' },
+  { kind: 'hsl', label: 'HSL 二级', desc: '8 色区色相 / 饱和 / 明度' },
   { kind: 'lut', label: '胶片 LUT', desc: '胶片色彩映射' },
   { kind: 'window', label: '局部遮罩', desc: 'Power Window 选区' },
 ];

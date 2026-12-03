@@ -1,6 +1,12 @@
-export type ToolDockTab = 'light' | 'balance' | 'curves' | 'lut' | 'mask';
+export type ToolDockTab = 'light' | 'balance' | 'curves' | 'hsl' | 'lut' | 'mask';
 
-export type NodeKind = 'primary' | 'balance' | 'curve' | 'lut' | 'window';
+export type NodeKind = 'primary' | 'balance' | 'curve' | 'hsl' | 'lut' | 'window';
+
+export type MaskShape = 'ellipse' | 'rect' | 'gradient' | 'polygon';
+
+export type EyedropperMode = 'whiteBalance' | 'qualifier' | null;
+
+export type EightBand = [number, number, number, number, number, number, number, number];
 
 export const SOURCE_PORT_ID = '__SOURCE__';
 export const OUTPUT_PORT_ID = '__OUTPUT__';
@@ -26,15 +32,41 @@ export interface NodeGradeParams {
   gamma: ColorWheelVec;
   gain: ColorWheelVec;
   curvePoints: [number, number, number, number, number];
-  lutPresetId: number;    // 0..4
+  lutPresetId: number;    // 0..4 built-in, 100 = active custom .cube LUT
+  customLutId?: string;
   vignette: number;       // 0.0 .. 1.0
   mix: number;            // 0.0 .. 1.0
+
+  // Full Power Window Mask System
   maskEnabled: boolean;
+  maskShape: MaskShape;
   maskInvert: boolean;
   maskX: number;          // 0.0 .. 1.0
   maskY: number;          // 0.0 .. 1.0
-  maskRadius: number;     // 0.08 .. 0.85
-  maskFeather: number;    // 0.02 .. 0.65
+  maskRadius: number;     // radiusX / width (0.06 .. 0.90)
+  maskRadiusY: number;    // radiusY / height (0.06 .. 0.90)
+  maskAngle: number;      // radians (-PI .. PI)
+  maskFeather: number;    // 0.01 .. 0.65
+  maskPolygon: [number, number][]; // Up to 6 vertices in [0..1] UV space
+
+  // HSL Color Qualifier (Secondary Matte)
+  qualEnabled: boolean;
+  qualHueCenter: number;  // 0.0 .. 1.0
+  qualHueWidth: number;   // 0.02 .. 0.45
+  qualSatMin: number;     // 0.0 .. 0.9
+  qualLumMin: number;     // 0.0 .. 0.9
+  qualLumMax: number;     // 0.1 .. 1.0
+  qualSoftness: number;   // 0.01 .. 0.3
+  qualHighlight: boolean; // Matte preview mode
+
+  // HSL Secondary 8-Band Grading (Red, Orange, Yellow, Green, Cyan, Blue, Purple, Magenta)
+  hueShift: EightBand;    // -0.25 .. 0.25
+  hueSat: EightBand;      // 0.0 .. 2.0 (default 1.0)
+  hueLum: EightBand;      // -0.5 .. 0.5 (default 0.0)
+
+  // Film Texture Effects
+  filmGrain: number;      // 0.0 .. 1.0
+  halation: number;       // 0.0 .. 1.0
 }
 
 export interface GradeNode {
@@ -152,11 +184,35 @@ export function createDefaultNodeParams(overrides?: Partial<NodeGradeParams>): N
     vignette: 0,
     mix: 1,
     maskEnabled: false,
+    maskShape: 'ellipse',
     maskInvert: false,
     maskX: 0.5,
     maskY: 0.48,
     maskRadius: 0.28,
+    maskRadiusY: 0.28,
+    maskAngle: 0,
     maskFeather: 0.22,
+    maskPolygon: [
+      [0.38, 0.3],
+      [0.62, 0.3],
+      [0.7, 0.52],
+      [0.6, 0.72],
+      [0.4, 0.72],
+      [0.3, 0.52],
+    ],
+    qualEnabled: false,
+    qualHueCenter: 0.08,
+    qualHueWidth: 0.14,
+    qualSatMin: 0.18,
+    qualLumMin: 0.08,
+    qualLumMax: 0.95,
+    qualSoftness: 0.08,
+    qualHighlight: false,
+    hueShift: [0, 0, 0, 0, 0, 0, 0, 0],
+    hueSat: [1, 1, 1, 1, 1, 1, 1, 1],
+    hueLum: [0, 0, 0, 0, 0, 0, 0, 0],
+    filmGrain: 0,
+    halation: 0,
     ...overrides,
   };
 }
@@ -187,6 +243,7 @@ export function createNodeTemplate(
     primary: '曝光平衡节点',
     balance: '色彩平衡轮',
     curve: '电影样条曲线',
+    hsl: 'HSL 二级调色',
     lut: '胶片 LUT 节点',
     window: '局部 Power Window',
   };

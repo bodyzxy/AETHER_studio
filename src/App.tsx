@@ -9,6 +9,7 @@ import { NodeGraphDock } from './components/NodeGraphDock';
 import { TimelineTrack } from './components/TimelineTrack';
 import { ExportModal, type ImageExportOptions, type VideoExportOptions } from './components/ExportModal';
 import { extractVideoThumbnails } from './utils/videoFrames';
+import { parseLutFile, type ParsedCubeLut } from './utils/cubeLutParser';
 import {
   MAX_GPU_NODES,
   OUTPUT_PORT_ID,
@@ -18,6 +19,7 @@ import {
   createNodeTemplate,
   type AudioSegment,
   type ClipItem,
+  type EyedropperMode,
   type GradeNode,
   type GradeSceneState,
   type NodeGradeParams,
@@ -85,11 +87,14 @@ export const App: React.FC = () => {
   const [backend, setBackend] = useState<ActiveBackend>('WebGPU');
   const [scopes, setScopes] = useState<ScopeTelemetry | null>(null);
 
-  // Export Studio state
+  // Export Studio & Custom LUT / Eyedropper state
   const [exportOpen, setExportOpen] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [customLuts, setCustomLuts] = useState<ParsedCubeLut[]>([]);
+  const [lutImportError, setLutImportError] = useState<string | null>(null);
+  const [eyedropperMode, setEyedropperMode] = useState<EyedropperMode>(null);
 
   const [mediaEl, setMediaEl] = useState<HTMLVideoElement | HTMLImageElement | null>(null);
   const [playheadTime, setPlayheadTime] = useState<number>(0);
@@ -223,6 +228,19 @@ export const App: React.FC = () => {
     }
   }, [selectedNode, splitEnabled, splitPosition]);
 
+  // Keep GPU 3D LUT texture synced to whichever custom .cube LUT is active on the current segment
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    const lutNode =
+      nodes.find((n) => n.enabled && n.params.lutPresetId === 100 && n.params.customLutId) ??
+      (selectedNode?.params.lutPresetId === 100 ? selectedNode : undefined);
+    const activeCustomLut = lutNode?.params.customLutId
+      ? customLuts.find((l) => l.id === lutNode.params.customLutId) ?? null
+      : null;
+    renderer.setCustomLut(activeCustomLut);
+  }, [customLuts, nodes, selectedNode]);
+
   useEffect(() => {
     if (!isPlaying) {
       if (mediaEl instanceof HTMLVideoElement && !mediaEl.paused) mediaEl.pause();
@@ -322,6 +340,54 @@ export const App: React.FC = () => {
       );
     },
     [mutateActiveSegment, selectedNode?.id],
+  );
+
+  const handleImportLutFile = async (file: File) => {
+    setLutImportError(null);
+    try {
+      const text = await file.text();
+      const parsed = parseLutFile(file.name, text);
+      setCustomLuts((prev) => [...prev, parsed]);
+      handleUpdateSelectedNodeParams({ lutPresetId: 100, customLutId: parsed.id, lutIntensity: 0.85 });
+    } catch (err) {
+      setLutImportError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleEyedropperPick = useCallback(
+    (r: number, g: number, b: number) => {
+      if (eyedropperMode === 'whiteBalance') {
+        const temp = Math.max(-1, Math.min(1, (b - r) * 2.2));
+        const tint = Math.max(-1, Math.min(1, (g - (r + b) * 0.5) * 2.4));
+        handleUpdateSelectedNodeParams({
+          temperature: Number(temp.toFixed(3)),
+          tint: Number(tint.toFixed(3)),
+        });
+      } else if (eyedropperMode === 'qualifier') {
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const l = (maxC + minC) * 0.5;
+        const d = maxC - minC;
+        const s = d < 0.0001 ? 0 : d / (1 - Math.abs(2 * l - 1) + 0.0001);
+        let h = 0;
+        if (d >= 0.0001) {
+          if (maxC === r) h = ((g - b) / d) % 6;
+          else if (maxC === g) h = (b - r) / d + 2;
+          else h = (r - g) / d + 4;
+          h = ((h / 6) % 1 + 1) % 1;
+        }
+        handleUpdateSelectedNodeParams({
+          qualEnabled: true,
+          qualHueCenter: Number(h.toFixed(3)),
+          qualHueWidth: 0.14,
+          qualSatMin: Number(Math.max(0.04, s - 0.18).toFixed(3)),
+          qualLumMin: Number(Math.max(0.02, l - 0.25).toFixed(3)),
+          qualLumMax: Number(Math.min(0.99, l + 0.25).toFixed(3)),
+        });
+      }
+      setEyedropperMode(null);
+    },
+    [eyedropperMode, handleUpdateSelectedNodeParams],
   );
 
   const mountClipToViewport = useCallback((clip: ClipItem) => {
@@ -891,10 +957,20 @@ export const App: React.FC = () => {
             playheadTime={playheadTime}
             totalDuration={totalDuration}
             isPlaying={isPlaying}
+            eyedropperMode={eyedropperMode}
+            onEyedropperPick={handleEyedropperPick}
+            onCancelEyedropper={() => setEyedropperMode(null)}
             onTogglePlay={() => setIsPlaying((p) => !p)}
             onSeekZero={() => handleSeek(0)}
             onSplitChange={setSplitPosition}
             onMaskMove={(x, y) => handleUpdateSelectedNodeParams({ maskX: x, maskY: y })}
+            onPolygonVertexMove={(idx, x, y) => {
+              if (!selectedNode) return;
+              const nextPoly = selectedNode.params.maskPolygon.map((pt, i) =>
+                i === idx ? ([x, y] as [number, number]) : pt,
+              );
+              handleUpdateSelectedNodeParams({ maskPolygon: nextPoly });
+            }}
             onDropFile={loadLocalFile}
             onImportMedia={() => fileInputRef.current?.click()}
             onBackendReady={setBackend}
@@ -995,6 +1071,11 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         selectedNode={selectedNode}
+        customLuts={customLuts}
+        eyedropperMode={eyedropperMode}
+        onSetEyedropper={setEyedropperMode}
+        onImportLutFile={handleImportLutFile}
+        lutImportError={lutImportError}
         onUpdateNodeParams={handleUpdateSelectedNodeParams}
       />
 

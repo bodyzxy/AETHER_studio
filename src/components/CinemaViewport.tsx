@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Pause, SkipBack, Maximize2, Minimize2, Upload } from 'lucide-react';
+import { Play, Pause, SkipBack, Maximize2, Minimize2, Upload, Pipette } from 'lucide-react';
 import { GpuGradingRenderer, type ActiveBackend, type ScopeTelemetry } from '../engine/webgpuPipeline';
-import type { ClipItem, GradeNode, GradeSceneState } from '../types/grading';
+import type { ClipItem, EyedropperMode, GradeNode, GradeSceneState } from '../types/grading';
 import { GlassButton } from './GlassButton';
 
 interface CinemaViewportProps {
@@ -12,10 +12,14 @@ interface CinemaViewportProps {
   playheadTime: number;
   totalDuration: number;
   isPlaying: boolean;
+  eyedropperMode: EyedropperMode;
+  onEyedropperPick: (r: number, g: number, b: number) => void;
+  onCancelEyedropper: () => void;
   onTogglePlay: () => void;
   onSeekZero: () => void;
   onSplitChange: (pos: number) => void;
   onMaskMove: (x: number, y: number) => void;
+  onPolygonVertexMove: (index: number, x: number, y: number) => void;
   onDropFile: (file: File) => void;
   onImportMedia: () => void;
   onBackendReady: (backend: ActiveBackend) => void;
@@ -41,10 +45,14 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   playheadTime,
   totalDuration,
   isPlaying,
+  eyedropperMode,
+  onEyedropperPick,
+  onCancelEyedropper,
   onTogglePlay,
   onSeekZero,
   onSplitChange,
   onMaskMove,
+  onPolygonVertexMove,
   onDropFile,
   onImportMedia,
   onBackendReady,
@@ -57,6 +65,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   const rendererRef = useRef<GpuGradingRenderer | null>(null);
 
   const [draggingMode, setDraggingMode] = useState<'split' | 'mask' | null>(null);
+  const [dragPolyIdx, setDragPolyIdx] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -77,7 +86,10 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       if (!document.fullscreenElement) setIsFullscreen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsFullscreen(false);
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+        onCancelEyedropper();
+      }
     };
     document.addEventListener('fullscreenchange', onFsChange);
     window.addEventListener('keydown', onKeyDown);
@@ -85,7 +97,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       document.removeEventListener('fullscreenchange', onFsChange);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [onCancelEyedropper]);
 
   useEffect(() => {
     let raf = 0;
@@ -126,19 +138,39 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         await document.exitFullscreen();
       }
     } catch {
-      // Fallback fixed-inset studio fullscreen handles WebView environments cleanly
+      // Fallback fixed-inset studio fullscreen handles WebView cleanly
     }
   };
 
-  const updatePointerAction = (clientX: number, clientY: number, box: HTMLDivElement, mode: 'split' | 'mask') => {
+  const sampleSourcePixel = (rx: number, ry: number) => {
+    if (!mediaElement) return;
+    const sw = mediaElement instanceof HTMLVideoElement ? mediaElement.videoWidth : mediaElement.naturalWidth;
+    const sh = mediaElement instanceof HTMLVideoElement ? mediaElement.videoHeight : mediaElement.naturalHeight;
+    if (!sw || !sh) return;
+
+    const c = document.createElement('canvas');
+    c.width = 1;
+    c.height = 1;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    const sx = Math.max(0, Math.min(sw - 1, Math.floor(rx * sw)));
+    const sy = Math.max(0, Math.min(sh - 1, Math.floor(ry * sh)));
+    ctx.drawImage(mediaElement, sx, sy, 1, 1, 0, 0, 1, 1);
+    const data = ctx.getImageData(0, 0, 1, 1).data;
+    onEyedropperPick(data[0] / 255, data[1] / 255, data[2] / 255);
+  };
+
+  const getRelativeUV = (clientX: number, clientY: number, box: HTMLDivElement) => {
     const rect = box.getBoundingClientRect();
-    const rx = Math.min(0.96, Math.max(0.04, (clientX - rect.left) / rect.width));
-    const ry = Math.min(0.95, Math.max(0.05, (clientY - rect.top) / rect.height));
-    if (mode === 'split') onSplitChange(rx);
-    else onMaskMove(rx, ry);
+    return {
+      rx: Math.min(0.98, Math.max(0.02, (clientX - rect.left) / rect.width)),
+      ry: Math.min(0.98, Math.max(0.02, (clientY - rect.top) / rect.height)),
+    };
   };
 
   const showMaskOverlay = Boolean(mediaElement && selectedNode?.enabled && selectedNode.params.maskEnabled);
+  const maskShape = selectedNode?.params.maskShape ?? 'ellipse';
+  const maskAngleDeg = ((selectedNode?.params.maskAngle ?? 0) * 180) / Math.PI;
 
   return (
     <div
@@ -188,19 +220,37 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           overflow: 'hidden',
           background: mediaElement ? '#0b0e12' : 'linear-gradient(155deg, rgba(255,255,255,0.55), rgba(226,232,240,0.45))',
           boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.28)',
-          cursor: mediaElement && scene.splitEnabled ? 'ew-resize' : 'default',
+          cursor: eyedropperMode ? 'crosshair' : mediaElement && scene.splitEnabled ? 'ew-resize' : 'default',
         }}
         onPointerDown={(e) => {
-          if (!mediaElement || !scene.splitEnabled) return;
-          setDraggingMode('split');
-          updatePointerAction(e.clientX, e.clientY, e.currentTarget, 'split');
+          if (!mediaElement) return;
+          const { rx, ry } = getRelativeUV(e.clientX, e.clientY, e.currentTarget);
+          if (eyedropperMode) {
+            sampleSourcePixel(rx, ry);
+            return;
+          }
+          if (scene.splitEnabled) {
+            setDraggingMode('split');
+            onSplitChange(rx);
+          }
         }}
         onPointerMove={(e) => {
-          if (!draggingMode) return;
-          updatePointerAction(e.clientX, e.clientY, e.currentTarget, draggingMode);
+          const { rx, ry } = getRelativeUV(e.clientX, e.clientY, e.currentTarget);
+          if (dragPolyIdx !== null) {
+            onPolygonVertexMove(dragPolyIdx, rx, ry);
+            return;
+          }
+          if (draggingMode === 'split') onSplitChange(rx);
+          else if (draggingMode === 'mask') onMaskMove(rx, ry);
         }}
-        onPointerUp={() => setDraggingMode(null)}
-        onPointerLeave={() => setDraggingMode(null)}
+        onPointerUp={() => {
+          setDraggingMode(null);
+          setDragPolyIdx(null);
+        }}
+        onPointerLeave={() => {
+          setDraggingMode(null);
+          setDragPolyIdx(null);
+        }}
       >
         <canvas
           ref={canvasRef}
@@ -215,7 +265,44 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           }}
         />
 
-        {/* Clean Empty-State Studio Dropzone (No fake templates!) */}
+        {/* Eyedropper Mode Banner */}
+        {eyedropperMode && mediaElement && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{
+              position: 'absolute',
+              top: 14,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 14px',
+              borderRadius: 999,
+              background: 'rgba(17, 21, 28, 0.82)',
+              color: '#fff',
+              fontSize: 12,
+              fontWeight: 600,
+              zIndex: 25,
+              border: '1px solid rgba(255,255,255,0.28)',
+            }}
+          >
+            <Pipette size={13} color="#ff263d" />
+            <span>
+              {eyedropperMode === 'whiteBalance'
+                ? '吸管模式：点击画面中的中性灰/白色区域自动校准白平衡'
+                : '吸管模式：点击画面中想要抠像的颜色区域（如肤色、天空）'}
+            </span>
+            <button
+              onClick={onCancelEyedropper}
+              style={{ border: 'none', background: 'rgba(255,255,255,0.18)', color: '#fff', borderRadius: 999, padding: '2px 8px', fontSize: 11, cursor: 'pointer' }}
+            >
+              取消
+            </button>
+          </div>
+        )}
+
+        {/* Empty Dropzone */}
         {!mediaElement && (
           <div
             style={{
@@ -259,30 +346,102 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           </div>
         )}
 
-        {showMaskOverlay && selectedNode && (
-          <div
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              setDraggingMode('mask');
-            }}
-            style={{
-              position: 'absolute',
-              left: `${selectedNode.params.maskX * 100}%`,
-              top: `${selectedNode.params.maskY * 100}%`,
-              width: `${selectedNode.params.maskRadius * 112}%`,
-              height: `${selectedNode.params.maskRadius * 200}%`,
-              transform: 'translate(-50%, -50%)',
-              borderRadius: '50%',
-              border: '1.5px dashed rgba(255, 255, 255, 0.9)',
-              boxShadow: '0 0 0 1px rgba(223, 27, 47, 0.7)',
-              cursor: 'grab',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <div style={{ width: 10, height: 10, borderRadius: '50%', background: 'var(--accent-red)', border: '2px solid #fff' }} />
-          </div>
+        {/* Interactive Power Window Mask Overlays (Ellipse / Rect / Gradient / Polygon) */}
+        {showMaskOverlay && selectedNode && !eyedropperMode && (
+          <>
+            {(maskShape === 'ellipse' || maskShape === 'rect') && (
+              <div
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setDraggingMode('mask');
+                }}
+                style={{
+                  position: 'absolute',
+                  left: `${selectedNode.params.maskX * 100}%`,
+                  top: `${selectedNode.params.maskY * 100}%`,
+                  width: `${selectedNode.params.maskRadius * 112}%`,
+                  height: `${selectedNode.params.maskRadiusY * 200}%`,
+                  transform: `translate(-50%, -50%) rotate(${maskAngleDeg}deg)`,
+                  borderRadius: maskShape === 'ellipse' ? '50%' : 6,
+                  border: '1.5px dashed rgba(255, 255, 255, 0.92)',
+                  boxShadow: '0 0 0 1px rgba(223, 27, 47, 0.75)',
+                  cursor: 'grab',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <div style={{ width: 10, height: 10, borderRadius: '50%', background: 'var(--accent-red)', border: '2px solid #fff' }} />
+              </div>
+            )}
+
+            {maskShape === 'gradient' && (
+              <div
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setDraggingMode('mask');
+                }}
+                style={{
+                  position: 'absolute',
+                  left: `${selectedNode.params.maskX * 100}%`,
+                  top: `${selectedNode.params.maskY * 100}%`,
+                  width: 240,
+                  height: 2,
+                  transform: `translate(-50%, -50%) rotate(${maskAngleDeg + 90}deg)`,
+                  background: 'rgba(255,255,255,0.9)',
+                  boxShadow: '0 0 8px rgba(223,27,47,0.8)',
+                  cursor: 'grab',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#df1b2f', border: '2px solid #fff' }} />
+              </div>
+            )}
+
+            {maskShape === 'polygon' && (
+              <>
+                <svg
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
+                >
+                  <polygon
+                    points={selectedNode.params.maskPolygon.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
+                    fill="rgba(223, 27, 47, 0.08)"
+                    stroke="#ffffff"
+                    strokeWidth="0.35"
+                    strokeDasharray="1.2 1"
+                  />
+                </svg>
+                {selectedNode.params.maskPolygon.map(([vx, vy], idx) => (
+                  <div
+                    key={idx}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setDragPolyIdx(idx);
+                    }}
+                    title={`拖动顶点 ${idx + 1}`}
+                    style={{
+                      position: 'absolute',
+                      left: `${vx * 100}%`,
+                      top: `${vy * 100}%`,
+                      transform: 'translate(-50%, -50%)',
+                      width: 12,
+                      height: 12,
+                      borderRadius: '50%',
+                      background: '#df1b2f',
+                      border: '2px solid #ffffff',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
+                      cursor: 'grab',
+                      zIndex: 18,
+                    }}
+                  />
+                ))}
+              </>
+            )}
+          </>
         )}
 
         {mediaElement && scene.splitEnabled && (
@@ -379,7 +538,6 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           </div>
         )}
 
-        {/* Transport & Fullscreen Capsule (shown when media is loaded) */}
         {mediaElement && (
           <div
             onPointerDown={(e) => e.stopPropagation()}

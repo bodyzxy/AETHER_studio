@@ -58,6 +58,12 @@ interface GPUQueue {
     copySize: [number, number],
   ): void;
   writeBuffer(buffer: GPUBuffer, bufferOffset: number, data: BufferSource | ArrayBufferLike, dataOffset?: number, size?: number): void;
+  writeTexture(
+    destination: { texture: GPUTexture },
+    data: BufferSource | ArrayBufferLike,
+    dataLayout: { offset?: number; bytesPerRow?: number; rowsPerImage?: number },
+    size: [number, number] | [number, number, number],
+  ): void;
   submit(commandBuffers: unknown[]): void;
 }
 
@@ -65,9 +71,9 @@ interface GPUDevice {
   readonly queue: GPUQueue;
   createShaderModule(descriptor: { code: string }): GPUShaderModule;
   createRenderPipeline(descriptor: unknown): GPURenderPipeline;
-  createSampler(descriptor: { magFilter?: string; minFilter?: string }): GPUSampler;
+  createSampler(descriptor: { magFilter?: string; minFilter?: string; addressModeU?: string; addressModeV?: string; addressModeW?: string }): GPUSampler;
   createBuffer(descriptor: { size: number; usage: number }): GPUBuffer;
-  createTexture(descriptor: { size: [number, number]; format: string; usage: number }): GPUTexture;
+  createTexture(descriptor: { size: [number, number] | [number, number, number]; dimension?: '1d' | '2d' | '3d'; format: string; usage: number }): GPUTexture;
   createBindGroup(descriptor: {
     layout: GPUBindGroupLayout;
     entries: Array<{ binding: number; resource: unknown }>;
