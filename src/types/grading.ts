@@ -165,46 +165,13 @@ export function createDefaultNodes(): GradeNode[] {
   return [
     {
       id: 'node-1',
-      name: '一级曝光平衡',
+      name: '一级基础调色',
       kind: 'primary',
       enabled: true,
-      x: 240,
+      x: 260,
       y: 120,
       inputIds: [SOURCE_PORT_ID],
-      params: createDefaultNodeParams({
-        exposure: 0.08,
-        contrast: 1.06,
-        highlights: -0.08,
-        shadows: 0.1,
-      }),
-    },
-    {
-      id: 'node-2',
-      name: '色彩与电影曲线',
-      kind: 'curve',
-      enabled: true,
-      x: 490,
-      y: 120,
-      inputIds: ['node-1'],
-      params: createDefaultNodeParams({
-        temperature: 0.05,
-        saturation: 1.05,
-        curvePoints: [0.0, 0.22, 0.51, 0.78, 1.0],
-      }),
-    },
-    {
-      id: 'node-3',
-      name: '胶片 LUT 风格',
-      kind: 'lut',
-      enabled: true,
-      x: 740,
-      y: 120,
-      inputIds: ['node-2'],
-      params: createDefaultNodeParams({
-        lutPresetId: 1,
-        lutIntensity: 0.68,
-        vignette: 0.12,
-      }),
+      params: createDefaultNodeParams(),
     },
   ];
 }

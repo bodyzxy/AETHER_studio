@@ -5,7 +5,7 @@ import type { ClipItem } from '../types/grading';
 
 interface LeftClipLookRailProps {
   clips: ClipItem[];
-  activeClipId: string;
+  activeClipId: string | null;
   onSelectClip: (clip: ClipItem) => void;
   onImportMedia: () => void;
 }
@@ -40,11 +40,11 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 650, color: 'var(--text-secondary)' }}>
           <Film size={12.5} />
-          <span>镜头素材</span>
+          <span>素材库</span>
         </div>
         <button
           onClick={onImportMedia}
-          title="添加本地素材"
+          title="导入视频或图片"
           style={{
             width: 22,
             height: 22,
@@ -73,6 +73,28 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
           paddingRight: 2,
         }}
       >
+        {clips.length === 0 && (
+          <button
+            onClick={onImportMedia}
+            style={{
+              width: '100%',
+              padding: '18px 8px',
+              borderRadius: 14,
+              border: '1px dashed rgba(148,163,184,0.45)',
+              background: 'rgba(255,255,255,0.35)',
+              color: 'var(--text-muted)',
+              fontSize: 11,
+              lineHeight: 1.5,
+              cursor: 'pointer',
+              textAlign: 'center',
+            }}
+          >
+            + 添加视频
+            <br />
+            或图片
+          </button>
+        )}
+
         {clips.map((clip, idx) => {
           const isActive = clip.id === activeClipId;
           return (
@@ -89,7 +111,7 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
                 border: isActive
                   ? '2px solid var(--accent-red)'
                   : '1px solid rgba(255,255,255,0.85)',
-                background: `linear-gradient(135deg, ${clip.palette[0]}, ${clip.palette[1]}, ${clip.palette[2]})`,
+                background: '#161b22',
                 boxShadow: isActive
                   ? '0 8px 20px rgba(223, 27, 47, 0.24)'
                   : '0 4px 12px rgba(15, 23, 42, 0.08)',
@@ -98,23 +120,26 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
                 padding: 0,
               }}
             >
-              {clip.srcUrl && (
+              {clip.srcUrl && !clip.isVideo && (
                 <img
                   src={clip.srcUrl}
                   alt={clip.name}
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'cover',
-                    display: 'block',
-                  }}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+              )}
+              {clip.srcUrl && clip.isVideo && (
+                <video
+                  src={clip.srcUrl}
+                  muted
+                  preload="metadata"
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                 />
               )}
               <div
                 style={{
                   position: 'absolute',
                   inset: 0,
-                  background: 'linear-gradient(180deg, transparent 45%, rgba(10,14,20,0.65) 100%)',
+                  background: 'linear-gradient(180deg, transparent 45%, rgba(10,14,20,0.68) 100%)',
                 }}
               />
               <span
@@ -131,20 +156,6 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
               >
                 0{idx + 1}
               </span>
-              {isActive && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    top: 6,
-                    right: 6,
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    background: 'var(--accent-red)',
-                    boxShadow: '0 0 8px rgba(223,27,47,0.8)',
-                  }}
-                />
-              )}
             </motion.button>
           );
         })}

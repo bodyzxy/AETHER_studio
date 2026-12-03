@@ -335,50 +335,72 @@ export class GpuGradingRenderer {
 
   renderFrame(source: TexImageSource, sourceWidth: number, sourceHeight: number, scene: GradeSceneState): ScopeTelemetry | null {
     if (sourceWidth === 0 || sourceHeight === 0) return null;
+    const scale = Math.min(1, 1920 / Math.max(sourceWidth, sourceHeight));
+    const targetW = Math.max(2, Math.round(sourceWidth * scale));
+    const targetH = Math.max(2, Math.round(sourceHeight * scale));
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
     const uniforms = packSceneUniforms(scene);
 
     if (this.backend === 'WebGPU' && this.gpuDevice && this.gpuContext && this.gpuPipeline && this.gpuUniformBuffer && this.gpuSampler) {
-      if (!this.gpuTexture || this.texWidth !== sourceWidth || this.texHeight !== sourceHeight) {
-        this.gpuTexture?.destroy();
-        this.gpuTexture = this.gpuDevice.createTexture({
-          size: [sourceWidth, sourceHeight],
-          format: 'rgba8unorm',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      try {
+        if (!this.gpuTexture || this.texWidth !== sourceWidth || this.texHeight !== sourceHeight) {
+          this.gpuTexture?.destroy();
+          this.gpuTexture = this.gpuDevice.createTexture({
+            size: [sourceWidth, sourceHeight],
+            format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+          });
+          this.texWidth = sourceWidth;
+          this.texHeight = sourceHeight;
+          this.gpuBindGroup = this.gpuDevice.createBindGroup({
+            layout: this.gpuPipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: this.gpuSampler },
+              { binding: 1, resource: this.gpuTexture.createView() },
+              { binding: 2, resource: { buffer: this.gpuUniformBuffer } },
+            ],
+          });
+        }
+
+        this.gpuDevice.queue.copyExternalImageToTexture(
+          { source },
+          { texture: this.gpuTexture },
+          [sourceWidth, sourceHeight],
+        );
+        this.gpuDevice.queue.writeBuffer(this.gpuUniformBuffer, 0, uniforms.buffer, uniforms.byteOffset, uniforms.byteLength);
+
+        const encoder = this.gpuDevice.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [{
+            view: this.gpuContext.getCurrentTexture().createView(),
+            clearValue: { r: 0.08, g: 0.09, b: 0.1, a: 1 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          }],
         });
-        this.texWidth = sourceWidth;
-        this.texHeight = sourceHeight;
-        this.gpuBindGroup = this.gpuDevice.createBindGroup({
-          layout: this.gpuPipeline.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: this.gpuSampler },
-            { binding: 1, resource: this.gpuTexture.createView() },
-            { binding: 2, resource: { buffer: this.gpuUniformBuffer } },
-          ],
-        });
+        pass.setPipeline(this.gpuPipeline);
+        pass.setBindGroup(0, this.gpuBindGroup!);
+        pass.draw(6);
+        pass.end();
+        this.gpuDevice.queue.submit([encoder.finish()]);
+        return this.sampleScopesFromCanvas();
+      } catch {
+        // If WebGPU fails texture import on a given driver/video frame, drop down safely to WebGL2/2D
+        const gl = this.canvas.getContext('webgl2', { preserveDrawingBuffer: true });
+        if (gl) {
+          this.gl = gl;
+          this.initWebGL2(gl);
+          this.backend = 'WebGL2';
+        } else {
+          this.backend = 'Canvas2D';
+        }
       }
+    }
 
-      this.gpuDevice.queue.copyExternalImageToTexture(
-        { source },
-        { texture: this.gpuTexture },
-        [sourceWidth, sourceHeight],
-      );
-      this.gpuDevice.queue.writeBuffer(this.gpuUniformBuffer, 0, uniforms.buffer, uniforms.byteOffset, uniforms.byteLength);
-
-      const encoder = this.gpuDevice.createCommandEncoder();
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [{
-          view: this.gpuContext.getCurrentTexture().createView(),
-          clearValue: { r: 0.08, g: 0.09, b: 0.1, a: 1 },
-          loadOp: 'clear',
-          storeOp: 'store',
-        }],
-      });
-      pass.setPipeline(this.gpuPipeline);
-      pass.setBindGroup(0, this.gpuBindGroup!);
-      pass.draw(6);
-      pass.end();
-      this.gpuDevice.queue.submit([encoder.finish()]);
-    } else if (this.backend === 'WebGL2' && this.gl && this.glProgram && this.glTex) {
+    if (this.backend === 'WebGL2' && this.gl && this.glProgram && this.glTex) {
       const gl = this.gl;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.useProgram(this.glProgram);
@@ -389,6 +411,11 @@ export class GpuGradingRenderer {
       gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_global1'), uniforms.subarray(4, 8));
       gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_nodes'), uniforms.subarray(8));
       gl.drawArrays(gl.TRIANGLES, 0, 6);
+    } else {
+      const ctx2d = this.canvas.getContext('2d');
+      if (ctx2d && (source instanceof HTMLVideoElement || source instanceof HTMLImageElement || source instanceof HTMLCanvasElement)) {
+        ctx2d.drawImage(source, 0, 0, this.canvas.width, this.canvas.height);
+      }
     }
 
     return this.sampleScopesFromCanvas();
