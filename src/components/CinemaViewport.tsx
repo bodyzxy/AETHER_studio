@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Pause, SkipBack, Image as ImageIcon } from 'lucide-react';
+import { Play, Pause, SkipBack, Image as ImageIcon, Maximize2, Minimize2 } from 'lucide-react';
 import { GpuGradingRenderer, type ActiveBackend, type ScopeTelemetry } from '../engine/webgpuPipeline';
 import type { ClipItem, GradeNode, GradeSceneState } from '../types/grading';
 import { GlassButton } from './GlassButton';
@@ -9,6 +9,11 @@ interface CinemaViewportProps {
   selectedNode: GradeNode | undefined;
   activeClip: ClipItem;
   mediaElement: HTMLVideoElement | HTMLImageElement | null;
+  playheadTime: number;
+  totalDuration: number;
+  isPlaying: boolean;
+  onTogglePlay: () => void;
+  onSeekZero: () => void;
   onSplitChange: (pos: number) => void;
   onMaskMove: (x: number, y: number) => void;
   onDropFile: (file: File) => void;
@@ -31,6 +36,11 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   selectedNode,
   activeClip,
   mediaElement,
+  playheadTime,
+  totalDuration,
+  isPlaying,
+  onTogglePlay,
+  onSeekZero,
   onSplitChange,
   onMaskMove,
   onDropFile,
@@ -38,14 +48,14 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   onScopesUpdate,
   canvasRefExternal,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<GpuGradingRenderer | null>(null);
   const sampleImageRef = useRef<HTMLImageElement | null>(null);
 
-  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [draggingMode, setDraggingMode] = useState<'split' | 'mask' | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [timecode, setTimecode] = useState('STILL · 16-BIT LINEAR');
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const isVideo = mediaElement instanceof HTMLVideoElement;
 
@@ -58,23 +68,23 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     renderer.init().then((b) => onBackendReady(b));
   }, [canvasRefExternal, onBackendReady]);
 
-  // Load built-in cinema sample still whenever activeClip changes & no external video/image is active
   useEffect(() => {
-    if (mediaElement) {
-      if (mediaElement instanceof HTMLVideoElement) {
-        setIsVideoPlaying(!mediaElement.paused);
-        setTimecode(formatTimecode(mediaElement.currentTime));
-      } else {
-        setIsVideoPlaying(false);
-        setTimecode('STILL · 16-BIT LINEAR');
-      }
-      return;
-    }
+    const onFsChange = () => {
+      if (!document.fullscreenElement) setIsFullscreen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
-    setIsVideoPlaying(false);
-    setTimecode('STILL · 16-BIT LINEAR');
-
-    if (activeClip.srcUrl) {
+  useEffect(() => {
+    if (!mediaElement && activeClip.srcUrl) {
       const img = new Image();
       img.src = activeClip.srcUrl;
       img.onload = () => {
@@ -83,7 +93,6 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     }
   }, [activeClip, mediaElement]);
 
-  // GPU Render Loop (Only advances timecode when a real video is actually playing!)
   useEffect(() => {
     let raf = 0;
     let frameCounter = 0;
@@ -100,10 +109,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             mediaElement.videoHeight || 720,
             scene,
           );
-          if (frameCounter % 2 === 0) {
-            onScopesUpdate(scopes);
-            setTimecode(formatTimecode(mediaElement.currentTime));
-          }
+          if (frameCounter % 2 === 0) onScopesUpdate(scopes);
         } else if (mediaElement instanceof HTMLImageElement && mediaElement.complete) {
           const scopes = renderer.renderFrame(
             mediaElement,
@@ -126,6 +132,20 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [mediaElement, onScopesUpdate, scene]);
 
+  const toggleFullscreen = async () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    try {
+      if (next && containerRef.current && !document.fullscreenElement) {
+        await containerRef.current.requestFullscreen();
+      } else if (!next && document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fallback fixed-inset studio fullscreen handles WebView environments cleanly
+    }
+  };
+
   const updatePointerAction = (clientX: number, clientY: number, box: HTMLDivElement, mode: 'split' | 'mask') => {
     const rect = box.getBoundingClientRect();
     const rx = Math.min(0.96, Math.max(0.04, (clientX - rect.left) / rect.width));
@@ -138,17 +158,31 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   return (
     <div
-      className="glass-panel"
-      style={{
-        position: 'relative',
-        flex: 1,
-        height: '100%',
-        padding: 10,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        overflow: 'hidden',
-      }}
+      ref={containerRef}
+      className={isFullscreen ? '' : 'glass-panel'}
+      style={
+        isFullscreen
+          ? {
+              position: 'fixed',
+              inset: 0,
+              zIndex: 999,
+              background: '#080a0d',
+              padding: 16,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }
+          : {
+              position: 'relative',
+              flex: 1,
+              minHeight: 0,
+              padding: 10,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              overflow: 'hidden',
+            }
+      }
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -166,7 +200,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           position: 'relative',
           width: '100%',
           height: '100%',
-          borderRadius: 18,
+          borderRadius: isFullscreen ? 10 : 18,
           overflow: 'hidden',
           background: '#0f1318',
           boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.22)',
@@ -188,10 +222,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           ref={canvasRef}
           width={1280}
           height={720}
-          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+          style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
         />
 
-        {/* Interactive Power Window Mask Overlay */}
         {showMaskOverlay && selectedNode && (
           <div
             onPointerDown={(e) => {
@@ -208,7 +241,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
               transform: 'translate(-50%, -50%)',
               borderRadius: '50%',
               border: '1.5px dashed rgba(255, 255, 255, 0.9)',
-              boxShadow: '0 0 0 1px rgba(223, 27, 47, 0.7), inset 0 0 24px rgba(255,255,255,0.08)',
+              boxShadow: '0 0 0 1px rgba(223, 27, 47, 0.7)',
               cursor: 'grab',
               display: 'flex',
               alignItems: 'center',
@@ -222,13 +255,11 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 borderRadius: '50%',
                 background: 'var(--accent-red)',
                 border: '2px solid #ffffff',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
               }}
             />
           </div>
         )}
 
-        {/* Before / After Floating Badges & Surgical Red Split Wipe */}
         {scene.splitEnabled && (
           <>
             <span
@@ -289,12 +320,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                   padding: '5px 10px',
                   borderRadius: 999,
                   background: 'rgba(255, 255, 255, 0.88)',
-                  backdropFilter: 'blur(12px)',
                   color: 'var(--accent-red)',
                   fontSize: 10.5,
                   fontWeight: 700,
-                  letterSpacing: '0.04em',
-                  boxShadow: '0 6px 18px rgba(15, 23, 42, 0.25)',
                   border: '1px solid rgba(223, 27, 47, 0.45)',
                 }}
               >
@@ -304,7 +332,6 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           </>
         )}
 
-        {/* Drag-and-drop highlight overlay */}
         {dragOver && (
           <div
             style={{
@@ -322,11 +349,11 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
               borderRadius: 18,
             }}
           >
-            松开即可载入视频或图片开始调色
+            松开即可载入视频或图片开始剪辑与调色
           </div>
         )}
 
-        {/* Refined Transport Capsule (No fake ticking on still frames!) */}
+        {/* Floating Transport & Fullscreen Capsule */}
         <div
           onPointerDown={(e) => e.stopPropagation()}
           style={{
@@ -336,8 +363,8 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             transform: 'translateX(-50%)',
             display: 'flex',
             alignItems: 'center',
-            gap: 10,
-            padding: '5px 14px',
+            gap: 9,
+            padding: '5px 12px',
             borderRadius: 9999,
             background: 'rgba(255, 255, 255, 0.68)',
             backdropFilter: 'blur(22px) saturate(160%)',
@@ -347,46 +374,15 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         >
           {isVideo ? (
             <>
-              <GlassButton
-                style={{ padding: '5px 7px' }}
-                onClick={() => {
-                  if (mediaElement instanceof HTMLVideoElement) {
-                    mediaElement.currentTime = 0;
-                    setTimecode(formatTimecode(0));
-                  }
-                }}
-              >
+              <GlassButton style={{ padding: '5px 7px' }} onClick={onSeekZero} title="回到片头">
                 <SkipBack size={12.5} />
               </GlassButton>
-              <GlassButton
-                active={isVideoPlaying}
-                style={{ padding: '6px 11px' }}
-                onClick={() => {
-                  if (mediaElement instanceof HTMLVideoElement) {
-                    if (mediaElement.paused) {
-                      void mediaElement.play();
-                      setIsVideoPlaying(true);
-                    } else {
-                      mediaElement.pause();
-                      setIsVideoPlaying(false);
-                    }
-                  }
-                }}
-              >
-                {isVideoPlaying ? <Pause size={12.5} /> : <Play size={12.5} />}
+              <GlassButton active={isPlaying} style={{ padding: '6px 11px' }} onClick={onTogglePlay}>
+                {isPlaying ? <Pause size={12.5} /> : <Play size={12.5} />}
               </GlassButton>
             </>
           ) : (
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 11,
-                fontWeight: 600,
-                color: 'var(--text-secondary)',
-              }}
-            >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
               <ImageIcon size={12} color="#df1b2f" />
               <span>样片静止帧</span>
             </span>
@@ -394,17 +390,21 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
           <span style={{ width: 1, height: 12, background: 'rgba(134, 146, 162, 0.3)' }} />
 
-          <span
-            className="tabular-nums"
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: 11.5,
-              fontWeight: 600,
-              color: 'var(--text-primary)',
-            }}
-          >
-            {timecode}
+          <span className="tabular-nums" style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+            {isVideo ? `${formatTimecode(playheadTime)} / ${formatTimecode(totalDuration)}` : 'STILL · 16-BIT LINEAR'}
           </span>
+
+          <span style={{ width: 1, height: 12, background: 'rgba(134, 146, 162, 0.3)' }} />
+
+          <GlassButton
+            active={isFullscreen}
+            onClick={toggleFullscreen}
+            style={{ padding: '5px 9px', fontSize: 11 }}
+            title={isFullscreen ? '退出全屏 (Esc)' : '全屏观看视频'}
+          >
+            {isFullscreen ? <Minimize2 size={12.5} /> : <Maximize2 size={12.5} />}
+            <span>{isFullscreen ? '退出全屏' : '全屏'}</span>
+          </GlassButton>
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import portraitUrl from '../assets/samples/portrait.jpg';
 import colonnadeUrl from '../assets/samples/colonnade.jpg';
 import tokyoUrl from '../assets/samples/tokyo.jpg';
-import { createDefaultNodeParams, type ClipItem } from '../types/grading';
+import { SOURCE_PORT_ID, createDefaultNodeParams, type ClipItem } from '../types/grading';
 
 export const SAMPLE_CLIPS: ClipItem[] = [
   {
@@ -10,7 +10,8 @@ export const SAMPLE_CLIPS: ClipItem[] = [
     subtitle: 'Brutalist Daylight',
     codec: 'ARRI LogC4 · 4.6K',
     fps: '24.00 fps',
-    duration: '00:00:18:12',
+    durationSec: 6,
+    isVideo: false,
     srcUrl: portraitUrl,
     palette: ['#252a30', '#8c949c', '#dde2e7'],
   },
@@ -20,7 +21,8 @@ export const SAMPLE_CLIPS: ClipItem[] = [
     subtitle: 'Golden Colonnade',
     codec: '35mm Kodak 500T',
     fps: '24.00 fps',
-    duration: '00:00:24:06',
+    durationSec: 6,
+    isVideo: false,
     srcUrl: colonnadeUrl,
     palette: ['#24221f', '#b48755', '#f1d6a7'],
     defaultNodes: [
@@ -29,9 +31,9 @@ export const SAMPLE_CLIPS: ClipItem[] = [
         name: '高光与暗部平衡',
         kind: 'primary',
         enabled: true,
-        x: 46,
-        y: 80,
-        inputId: null,
+        x: 250,
+        y: 120,
+        inputIds: [SOURCE_PORT_ID],
         params: createDefaultNodeParams({ exposure: 0.04, contrast: 1.1, highlights: -0.14, shadows: 0.12 }),
       },
       {
@@ -39,12 +41,13 @@ export const SAMPLE_CLIPS: ClipItem[] = [
         name: '暖金胶片曲线',
         kind: 'lut',
         enabled: true,
-        x: 260,
-        y: 80,
-        inputId: 'col-1',
+        x: 520,
+        y: 120,
+        inputIds: ['col-1'],
         params: createDefaultNodeParams({ temperature: 0.12, lutPresetId: 1, lutIntensity: 0.72, vignette: 0.14 }),
       },
     ],
+    defaultOutputInputs: ['col-2'],
   },
   {
     id: 'clip-tokyo',
@@ -52,7 +55,8 @@ export const SAMPLE_CLIPS: ClipItem[] = [
     subtitle: 'Anamorphic Night',
     codec: 'REDCODE RAW 8K',
     fps: '60.00 fps',
-    duration: '00:00:15:20',
+    durationSec: 6,
+    isVideo: false,
     srcUrl: tokyoUrl,
     palette: ['#0a171f', '#257c94', '#e02d40'],
     defaultNodes: [
@@ -61,9 +65,9 @@ export const SAMPLE_CLIPS: ClipItem[] = [
         name: '暗夜反差控制',
         kind: 'primary',
         enabled: true,
-        x: 46,
-        y: 80,
-        inputId: null,
+        x: 250,
+        y: 120,
+        inputIds: [SOURCE_PORT_ID],
         params: createDefaultNodeParams({ contrast: 1.16, saturation: 1.12, temperature: -0.1 }),
       },
       {
@@ -71,11 +75,12 @@ export const SAMPLE_CLIPS: ClipItem[] = [
         name: 'Tokyo 霓虹冷调',
         kind: 'lut',
         enabled: true,
-        x: 260,
-        y: 80,
-        inputId: 'tok-1',
+        x: 520,
+        y: 120,
+        inputIds: ['tok-1'],
         params: createDefaultNodeParams({ lutPresetId: 3, lutIntensity: 0.78, vignette: 0.18 }),
       },
     ],
+    defaultOutputInputs: ['tok-2'],
   },
 ];

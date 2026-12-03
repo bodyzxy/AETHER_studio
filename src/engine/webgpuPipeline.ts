@@ -1,5 +1,10 @@
 import shaderSource from './shaders/colorGrade.wgsl?raw';
-import { MAX_GPU_NODES, resolveExecutionOrder, type GradeSceneState } from '../types/grading';
+import {
+  MAX_GPU_NODES,
+  SOURCE_PORT_ID,
+  compileDagPlan,
+  type GradeSceneState,
+} from '../types/grading';
 
 export type ActiveBackend = 'WebGPU' | 'WebGL2' | 'Canvas2D';
 
@@ -10,24 +15,41 @@ export interface ScopeTelemetry {
   vectorPoints: Float32Array;
 }
 
-const VEC4S_PER_NODE = 8;
-const TOTAL_FLOATS = (1 + MAX_GPU_NODES * VEC4S_PER_NODE) * 4; // 65 * 4 = 260 floats
+const VEC4S_PER_NODE = 9;
+const TOTAL_FLOATS = (2 + MAX_GPU_NODES * VEC4S_PER_NODE) * 4; // 74 * 4 = 296 floats
 
 function packSceneUniforms(scene: GradeSceneState): Float32Array<ArrayBuffer> {
   const buf = new ArrayBuffer(TOTAL_FLOATS * 4);
   const out = new Float32Array(buf);
-  const activeNodes = resolveExecutionOrder(scene.nodes)
-    .filter((n) => n.enabled)
-    .slice(0, MAX_GPU_NODES);
+
+  const plan = compileDagPlan(scene.nodes, scene.outputInputIds);
+  const steps = plan.steps.slice(0, MAX_GPU_NODES);
 
   out[0] = scene.splitPosition;
   out[1] = scene.splitEnabled ? 1 : 0;
-  out[2] = activeNodes.length;
+  out[2] = steps.length;
   out[3] = scene.grain;
 
-  for (let i = 0; i < activeNodes.length; i++) {
-    const p = activeNodes[i].params;
-    const base = 4 + i * VEC4S_PER_NODE * 4;
+  // Compute Output Sink registers (supports parallel branch merge directly into Output)
+  const regLookup = new Map<string, number>();
+  regLookup.set(SOURCE_PORT_ID, 0);
+  for (const s of steps) {
+    regLookup.set(s.node.id, s.outReg);
+  }
+  const outRegs = scene.outputInputIds
+    .map((id) => regLookup.get(id))
+    .filter((r): r is number => r !== undefined);
+
+  out[4] = outRegs[0] ?? 0;
+  out[5] = outRegs.length > 1 ? outRegs[1] : -1;
+  out[6] = 0;
+  out[7] = 0;
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const p = step.node.params;
+    const base = 8 + i * VEC4S_PER_NODE * 4;
+
     out[base + 0] = p.exposure;
     out[base + 1] = p.contrast;
     out[base + 2] = p.saturation;
@@ -68,6 +90,11 @@ function packSceneUniforms(scene: GradeSceneState): Float32Array<ArrayBuffer> {
     out[base + 29] = p.maskX;
     out[base + 30] = p.maskY;
     out[base + 31] = p.maskRadius;
+
+    out[base + 32] = step.inRegA;
+    out[base + 33] = step.inRegB;
+    out[base + 34] = step.outReg;
+    out[base + 35] = step.node.enabled ? 1 : 0;
   }
 
   return out;
@@ -86,8 +113,9 @@ precision highp float;
 in vec2 v_uv;
 out vec4 outColor;
 uniform sampler2D u_tex;
-uniform vec4 u_global;
-uniform vec4 u_nodes[64];
+uniform vec4 u_global0;
+uniform vec4 u_global1;
+uniform vec4 u_nodes[72];
 
 vec3 srgbToLin(vec3 c) {
   return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
@@ -123,7 +151,7 @@ vec3 filmLut(vec3 c, int id) {
 }
 
 vec3 evalNode(vec3 srcSrgb, int idx) {
-  int b = idx * 8;
+  int b = idx * 9;
   vec4 v0 = u_nodes[b];
   vec4 v1 = u_nodes[b + 1];
   vec4 v2 = u_nodes[b + 2];
@@ -172,17 +200,37 @@ vec3 evalNode(vec3 srcSrgb, int idx) {
 
 void main() {
   vec4 src = texture(u_tex, v_uv);
-  if (u_global.y > 0.5 && v_uv.x < u_global.x) {
+  if (u_global0.y > 0.5 && v_uv.x < u_global0.x) {
     outColor = src;
     return;
   }
-  vec3 col = src.rgb;
-  int count = min(int(floor(u_global.z + 0.5)), 8);
+
+  vec3 regs[9];
+  regs[0] = src.rgb;
+  int count = min(int(floor(u_global0.z + 0.5)), 8);
+
   for (int i = 0; i < 8; i++) {
     if (i >= count) break;
-    col = evalNode(col, i);
+    vec4 route = u_nodes[i * 9 + 8];
+    int regA = clamp(int(floor(route.x + 0.5)), 0, 8);
+    int regB = int(floor(route.y + 0.5));
+    int outR = clamp(int(floor(route.z + 0.5)), 1, 8);
+    bool enabled = route.w > 0.5;
+
+    vec3 baseCol = regs[regA];
+    if (regB >= 0 && regB <= 8) {
+      baseCol = mix(baseCol, regs[regB], 0.5);
+    }
+    regs[outR] = enabled ? evalNode(baseCol, i) : baseCol;
   }
-  outColor = vec4(col, src.a);
+
+  int outA = clamp(int(floor(u_global1.x + 0.5)), 0, 8);
+  int outB = int(floor(u_global1.y + 0.5));
+  vec3 finalCol = regs[outA];
+  if (outB >= 0 && outB <= 8) {
+    finalCol = mix(finalCol, regs[outB], 0.5);
+  }
+  outColor = vec4(finalCol, src.a);
 }`;
 
 export class GpuGradingRenderer {
@@ -337,8 +385,9 @@ export class GpuGradingRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.glTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
 
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_global'), uniforms.subarray(0, 4));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_nodes'), uniforms.subarray(4));
+      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_global0'), uniforms.subarray(0, 4));
+      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_global1'), uniforms.subarray(4, 8));
+      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_nodes'), uniforms.subarray(8));
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 

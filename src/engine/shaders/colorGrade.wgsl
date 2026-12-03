@@ -1,4 +1,5 @@
-// AETHER Studio — Multi-Node Real-Time WebGPU Grading Shader (Up to 8 active nodes)
+// AETHER Studio — Register-Based DAG WebGPU Color Grading Shader
+// Evaluates strictly connected Source -> Output graph paths with multi-branch parallel merges.
 
 struct NodeUniform {
     v0: vec4<f32>, // exposure, contrast, saturation, temperature
@@ -9,10 +10,12 @@ struct NodeUniform {
     v5: vec4<f32>, // curve c0, c1, c2, c3
     v6: vec4<f32>, // curve c4, lut_preset_id, mix, vignette
     v7: vec4<f32>, // mask_signed_feather, mask_x, mask_y, mask_radius
+    v8: vec4<f32>, // in_reg_a, in_reg_b, out_reg, enabled
 };
 
 struct GradeSceneUniforms {
-    global: vec4<f32>, // split_pos, split_enabled, node_count, grain
+    global0: vec4<f32>, // split_pos, split_enabled, step_count, grain
+    global1: vec4<f32>, // out_reg_a, out_reg_b, 0, 0
     nodes: array<NodeUniform, 8>,
 };
 
@@ -136,7 +139,7 @@ fn eval_node(src_srgb: vec3<f32>, uv: vec2<f32>, n: NodeUniform) -> vec3<f32> {
         out_c *= 1.0 - smoothstep(0.45, 1.2, dist) * vig * 0.72;
     }
 
-    var mask_alpha = n.v6.z; // node mix
+    var mask_alpha = n.v6.z;
     let m_signed = n.v7.x;
     if (abs(m_signed) > 0.001) {
         let feather = abs(m_signed);
@@ -155,15 +158,39 @@ fn eval_node(src_srgb: vec3<f32>, uv: vec2<f32>, n: NodeUniform) -> vec3<f32> {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let src = textureSample(frame_tex, frame_sampler, in.uv);
 
-    if (scene.global.y > 0.5 && in.uv.x < scene.global.x) {
+    if (scene.global0.y > 0.5 && in.uv.x < scene.global0.x) {
         return src;
     }
 
-    var col = src.rgb;
-    let count = min(i32(round(scene.global.z)), 8);
+    var regs: array<vec3<f32>, 9>;
+    regs[0] = src.rgb;
+
+    let count = min(i32(round(scene.global0.z)), 8);
     for (var i = 0; i < count; i = i + 1) {
-        col = eval_node(col, in.uv, scene.nodes[i]);
+        let n = scene.nodes[i];
+        let reg_a = clamp(i32(round(n.v8.x)), 0, 8);
+        let reg_b = i32(round(n.v8.y));
+        let out_reg = clamp(i32(round(n.v8.z)), 1, 8);
+        let enabled = n.v8.w > 0.5;
+
+        var base_col = regs[reg_a];
+        if (reg_b >= 0 && reg_b <= 8) {
+            base_col = mix(base_col, regs[reg_b], 0.5);
+        }
+
+        if (enabled) {
+            regs[out_reg] = eval_node(base_col, in.uv, n);
+        } else {
+            regs[out_reg] = base_col;
+        }
     }
 
-    return vec4<f32>(col, src.a);
+    let out_a = clamp(i32(round(scene.global1.x)), 0, 8);
+    let out_b = i32(round(scene.global1.y));
+    var final_col = regs[out_a];
+    if (out_b >= 0 && out_b <= 8) {
+        final_col = mix(final_col, regs[out_b], 0.5);
+    }
+
+    return vec4<f32>(final_col, src.a);
 }

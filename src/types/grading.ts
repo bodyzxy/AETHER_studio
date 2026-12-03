@@ -2,6 +2,10 @@ export type ToolDockTab = 'light' | 'balance' | 'curves' | 'lut' | 'mask';
 
 export type NodeKind = 'primary' | 'balance' | 'curve' | 'lut' | 'window';
 
+export const SOURCE_PORT_ID = '__SOURCE__';
+export const OUTPUT_PORT_ID = '__OUTPUT__';
+export const MAX_GPU_NODES = 8;
+
 export interface ColorWheelVec {
   r: number;
   g: number;
@@ -38,16 +42,36 @@ export interface GradeNode {
   name: string;
   kind: NodeKind;
   enabled: boolean;
-  /** Position on the freeform Node Graph canvas */
+  /** Unbounded 2D world coordinates on infinite node canvas */
   x: number;
   y: number;
-  /** Upstream node ID (null = directly fed by Source Input) */
-  inputId: string | null;
+  /** One or more upstream sources (SOURCE_PORT_ID or node IDs) */
+  inputIds: string[];
   params: NodeGradeParams;
+}
+
+export interface CompiledGpuNodeStep {
+  node: GradeNode;
+  /** Register index for output: 1..8 */
+  outReg: number;
+  /** Primary input register index: 0 = Source, 1..8 = prior node */
+  inRegA: number;
+  /** Optional secondary branch merge register (-1 = unused) */
+  inRegB: number;
+}
+
+export interface CompiledDagPlan {
+  steps: CompiledGpuNodeStep[];
+  /** Final register index routed to Output Sink (0 = raw ungraded Source) */
+  outputReg: number;
+  /** Set of node IDs that actively sit on a valid Source -> Output path */
+  activePathIds: Set<string>;
 }
 
 export interface GradeSceneState {
   nodes: GradeNode[];
+  /** Node IDs connected into Final Output Sink (supports parallel branch merge into Output) */
+  outputInputIds: string[];
   selectedNodeId: string;
   splitEnabled: boolean;
   splitPosition: number;
@@ -60,10 +84,42 @@ export interface ClipItem {
   subtitle: string;
   codec: string;
   fps: string;
-  duration: string;
+  durationSec: number;
+  isVideo: boolean;
   srcUrl?: string;
   palette: [string, string, string];
   defaultNodes?: GradeNode[];
+  defaultOutputInputs?: string[];
+}
+
+export interface VideoSegment {
+  id: string;
+  clipId: string;
+  name: string;
+  srcUrl?: string;
+  isVideo: boolean;
+  /** Trim window inside source media (seconds) */
+  sourceIn: number;
+  sourceOut: number;
+  /** Detached audio flag */
+  audioDetached: boolean;
+  muted: boolean;
+  volume: number;
+  palette: [string, string, string];
+  waveform: number[];
+}
+
+export interface AudioSegment {
+  id: string;
+  name: string;
+  srcUrl?: string;
+  /** Timeline start offset (seconds) — freely movable! */
+  timelineStart: number;
+  sourceIn: number;
+  sourceOut: number;
+  muted: boolean;
+  volume: number;
+  waveform: number[];
 }
 
 export interface LutPreset {
@@ -72,8 +128,6 @@ export interface LutPreset {
   tag: string;
   previewStops: [string, string, string];
 }
-
-export const MAX_GPU_NODES = 8;
 
 export function createDefaultNodeParams(overrides?: Partial<NodeGradeParams>): NodeGradeParams {
   return {
@@ -109,9 +163,9 @@ export function createDefaultNodes(): GradeNode[] {
       name: '一级曝光平衡',
       kind: 'primary',
       enabled: true,
-      x: 42,
-      y: 78,
-      inputId: null,
+      x: 240,
+      y: 120,
+      inputIds: [SOURCE_PORT_ID],
       params: createDefaultNodeParams({
         exposure: 0.08,
         contrast: 1.06,
@@ -124,9 +178,9 @@ export function createDefaultNodes(): GradeNode[] {
       name: '色彩与电影曲线',
       kind: 'curve',
       enabled: true,
-      x: 242,
-      y: 78,
-      inputId: 'node-1',
+      x: 490,
+      y: 120,
+      inputIds: ['node-1'],
       params: createDefaultNodeParams({
         temperature: 0.05,
         saturation: 1.05,
@@ -138,9 +192,9 @@ export function createDefaultNodes(): GradeNode[] {
       name: '胶片 LUT 风格',
       kind: 'lut',
       enabled: true,
-      x: 442,
-      y: 78,
-      inputId: 'node-2',
+      x: 740,
+      y: 120,
+      inputIds: ['node-2'],
       params: createDefaultNodeParams({
         lutPresetId: 1,
         lutIntensity: 0.68,
@@ -150,7 +204,13 @@ export function createDefaultNodes(): GradeNode[] {
   ];
 }
 
-export function createNodeTemplate(kind: NodeKind, count: number, prevId: string | null): GradeNode {
+export function createNodeTemplate(
+  kind: NodeKind,
+  count: number,
+  x: number,
+  y: number,
+  inputIds: string[],
+): GradeNode {
   const labels: Record<NodeKind, string> = {
     primary: '曝光平衡节点',
     balance: '色彩平衡轮',
@@ -172,38 +232,110 @@ export function createNodeTemplate(kind: NodeKind, count: number, prevId: string
     name: `${labels[kind]} ${count}`,
     kind,
     enabled: true,
-    x: 60 + ((count - 1) % 4) * 195,
-    y: 72 + Math.floor((count - 1) / 4) * 130,
-    inputId: prevId,
+    x,
+    y,
+    inputIds,
     params: createDefaultNodeParams(overrides),
   };
 }
 
 /**
- * Resolves the topological execution order of nodes starting from inputId === null
- * (falls back gracefully to array order for any disconnected/cyclic nodes).
+ * Strictly compiles ONLY nodes that lie on a connected path from SOURCE_PORT_ID -> outputInputIds.
+ * Disconnected nodes or dead-end branches do NOT alter the rendered output.
  */
-export function resolveExecutionOrder(nodes: GradeNode[]): GradeNode[] {
-  const visited = new Set<string>();
-  const ordered: GradeNode[] = [];
+export function compileDagPlan(nodes: GradeNode[], outputInputIds: string[]): CompiledDagPlan {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
 
-  const visitFrom = (parentId: string | null) => {
-    const children = nodes.filter((n) => n.inputId === parentId && !visited.has(n.id));
-    for (const child of children) {
-      visited.add(child.id);
-      ordered.push(child);
-      visitFrom(child.id);
-    }
-  };
-
-  visitFrom(null);
-  for (const n of nodes) {
-    if (!visited.has(n.id)) {
-      visited.add(n.id);
-      ordered.push(n);
+  // 1. Forward reachability from SOURCE_PORT_ID
+  const reachableFromSource = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const n of nodes) {
+      if (reachableFromSource.has(n.id)) continue;
+      const hasLiveInput = n.inputIds.some(
+        (id) => id === SOURCE_PORT_ID || reachableFromSource.has(id),
+      );
+      if (hasLiveInput) {
+        reachableFromSource.add(n.id);
+        changed = true;
+      }
     }
   }
-  return ordered;
+
+  // 2. Backward reachability from Output Sink
+  const activePathIds = new Set<string>();
+  const queue = outputInputIds.filter((id) => id !== SOURCE_PORT_ID && reachableFromSource.has(id));
+  for (const id of queue) activePathIds.add(id);
+
+  let qi = 0;
+  while (qi < queue.length) {
+    const cur = nodeMap.get(queue[qi++]);
+    if (!cur) continue;
+    for (const upId of cur.inputIds) {
+      if (upId !== SOURCE_PORT_ID && reachableFromSource.has(upId) && !activePathIds.has(upId)) {
+        activePathIds.add(upId);
+        queue.push(upId);
+      }
+    }
+  }
+
+  // 3. Topological sort of activePathIds (Kahn's algorithm)
+  const inDegree = new Map<string, number>();
+  const adj = new Map<string, string[]>();
+  for (const id of activePathIds) {
+    const n = nodeMap.get(id)!;
+    const validUps = n.inputIds.filter((up) => up !== SOURCE_PORT_ID && activePathIds.has(up));
+    inDegree.set(id, validUps.length);
+    for (const up of validUps) {
+      const list = adj.get(up) ?? [];
+      list.push(id);
+      adj.set(up, list);
+    }
+  }
+
+  const ready: string[] = [];
+  for (const [id, deg] of inDegree) {
+    if (deg === 0) ready.push(id);
+  }
+
+  const topo: GradeNode[] = [];
+  while (ready.length > 0 && topo.length < MAX_GPU_NODES) {
+    const id = ready.shift()!;
+    const n = nodeMap.get(id);
+    if (n) topo.push(n);
+    for (const nextId of adj.get(id) ?? []) {
+      const nextDeg = (inDegree.get(nextId) ?? 1) - 1;
+      inDegree.set(nextId, nextDeg);
+      if (nextDeg === 0) ready.push(nextId);
+    }
+  }
+
+  // 4. Assign GPU registers (0 = Source, 1..8 = node outputs)
+  const regMap = new Map<string, number>();
+  regMap.set(SOURCE_PORT_ID, 0);
+
+  const steps: CompiledGpuNodeStep[] = topo.map((node, idx) => {
+    const outReg = idx + 1;
+    regMap.set(node.id, outReg);
+    const validRegs = node.inputIds
+      .map((id) => regMap.get(id))
+      .filter((r): r is number => r !== undefined);
+
+    const inRegA = validRegs[0] ?? 0;
+    const inRegB = validRegs.length > 1 ? validRegs[1] : -1;
+    return { node, outReg, inRegA, inRegB };
+  });
+
+  // Determine Output Sink register
+  const outRegs = outputInputIds
+    .map((id) => regMap.get(id))
+    .filter((r): r is number => r !== undefined);
+
+  // If output directly receives Source, or has no valid connected path, outputReg = 0
+  const outputReg = outRegs.length > 0 ? outRegs[outRegs.length - 1] : 0;
+
+  return { steps, outputReg, activePathIds };
 }
 
 export const LUT_PRESETS: LutPreset[] = [

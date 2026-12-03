@@ -1,5 +1,5 @@
 import React from 'react';
-import { Upload, SplitSquareHorizontal, RotateCcw, Download, GitBranch, FileCode2 } from 'lucide-react';
+import { Upload, SplitSquareHorizontal, RotateCcw, Download, GitBranch, FileCode2, Scissors } from 'lucide-react';
 import { GlassButton } from './GlassButton';
 import type { ActiveBackend } from '../engine/webgpuPipeline';
 import type { ClipItem } from '../types/grading';
@@ -10,8 +10,10 @@ interface TopGlassBarProps {
   splitEnabled: boolean;
   nodeCount: number;
   nodeGraphOpen: boolean;
+  timelineOpen: boolean;
   onToggleSplit: () => void;
   onToggleNodeGraph: () => void;
+  onToggleTimeline: () => void;
   onResetGrade: () => void;
   onImportMedia: () => void;
   onExportFrame: () => void;
@@ -24,8 +26,10 @@ export const TopGlassBar: React.FC<TopGlassBarProps> = ({
   splitEnabled,
   nodeCount,
   nodeGraphOpen,
+  timelineOpen,
   onToggleSplit,
   onToggleNodeGraph,
+  onToggleTimeline,
   onResetGrade,
   onImportMedia,
   onExportFrame,
@@ -37,49 +41,37 @@ export const TopGlassBar: React.FC<TopGlassBarProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '12px 20px 6px',
+        padding: '10px 20px 4px',
         zIndex: 20,
       }}
     >
-      {/* Left: Brand Identity + Active Clip Capsule + Import */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
         <div
           className="glass-panel"
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 10,
+            gap: 9,
             padding: '6px 14px 6px 10px',
             borderRadius: 9999,
           }}
         >
           <span
             style={{
-              width: 22,
-              height: 22,
+              width: 21,
+              height: 21,
               borderRadius: '50%',
               background: 'radial-gradient(circle at 32% 30%, #2b323d, #11151c)',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.35)',
             }}
           >
-            <span
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: '50%',
-                background: 'var(--accent-red)',
-                boxShadow: '0 0 8px var(--accent-red-glow)',
-              }}
-            />
+            <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-red)' }} />
           </span>
           <span style={{ fontSize: 12.5, fontWeight: 700, letterSpacing: '0.04em' }}>AETHER</span>
-          <span style={{ width: 1, height: 14, background: 'rgba(134, 146, 162, 0.28)' }} />
-          <span style={{ fontSize: 12.5, fontWeight: 560, color: 'var(--text-primary)' }}>
-            {activeClip.name}
-          </span>
+          <span style={{ width: 1, height: 13, background: 'rgba(134, 146, 162, 0.28)' }} />
+          <span style={{ fontSize: 12, fontWeight: 560, color: 'var(--text-primary)' }}>{activeClip.name}</span>
           <span
             style={{
               fontSize: 10.5,
@@ -94,63 +86,55 @@ export const TopGlassBar: React.FC<TopGlassBarProps> = ({
           </span>
         </div>
 
-        <GlassButton onClick={onImportMedia} title="导入本地视频或图片素材">
+        <GlassButton onClick={onImportMedia}>
           <Upload size={13.5} />
-          <span>导入素材</span>
+          <span>导入视频 / 图片</span>
         </GlassButton>
       </div>
 
-      {/* Right: Studio Actions */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
         <div
           className="glass-panel"
           style={{
-            padding: '6px 11px',
+            padding: '6px 10px',
             borderRadius: 999,
             fontSize: 10.5,
             fontFamily: 'var(--font-mono)',
             color: 'var(--text-secondary)',
           }}
         >
-          ENGINE · <strong style={{ color: 'var(--text-primary)' }}>{backend}</strong>
+          {backend}
         </div>
 
+        <GlassButton active={timelineOpen} onClick={onToggleTimeline}>
+          <Scissors size={13} />
+          <span>剪辑轨道</span>
+        </GlassButton>
+
         <GlassButton active={nodeGraphOpen} onClick={onToggleNodeGraph}>
-          <GitBranch size={13.5} />
-          <span>自由节点画布 ({nodeCount})</span>
+          <GitBranch size={13} />
+          <span>节点工作台 ({nodeCount})</span>
         </GlassButton>
 
         <GlassButton active={splitEnabled} onClick={onToggleSplit}>
-          <SplitSquareHorizontal size={13.5} />
+          <SplitSquareHorizontal size={13} />
           <span>A/B 对比</span>
         </GlassButton>
 
-        <GlassButton onClick={onResetGrade} title="恢复当前镜头默认调色栈">
-          <RotateCcw size={13.5} />
+        <GlassButton onClick={onResetGrade}>
+          <RotateCcw size={13} />
           <span>复位</span>
         </GlassButton>
 
-        <GlassButton onClick={onExportCubeLut} title="导出当前调色链路为 3D .cube LUT 文件">
-          <FileCode2 size={13.5} />
-          <span>导出 .cube</span>
+        <GlassButton onClick={onExportCubeLut}>
+          <FileCode2 size={13} />
+          <span>.cube</span>
         </GlassButton>
 
-        <GlassButton
-          onClick={onExportFrame}
-          style={{
-            borderColor: 'rgba(223, 27, 47, 0.35)',
-          }}
-        >
-          <Download size={13.5} color="#df1b2f" />
-          <span>导出成片帧</span>
-          <span
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: '50%',
-              background: 'var(--accent-red)',
-            }}
-          />
+        <GlassButton onClick={onExportFrame} style={{ borderColor: 'rgba(223, 27, 47, 0.35)' }}>
+          <Download size={13} color="#df1b2f" />
+          <span>导出帧</span>
+          <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent-red)' }} />
         </GlassButton>
       </div>
     </header>
