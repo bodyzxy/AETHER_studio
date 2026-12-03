@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AETHER Studio — 空间液态玻璃视频调色预览 (Theme 3)</title>
+  <style>
+    :root {
+      --bg-start: #f3f6fa;
+      --bg-mid: #e6ecf2;
+      --bg-end: #d5dde6;
+      --text-primary: #14181f;
+      --text-secondary: #4e5968;
+      --text-muted: #828e9d;
+      --glass-surface: rgba(255, 255, 255, 0.58);
+      --glass-strong: rgba(255, 255, 255, 0.78);
+      --glass-border: rgba(255, 255, 255, 0.88);
+      --accent-red: #e6192e;
+      --accent-red-bright: #ff263d;
+      --shadow-lg: 0 24px 48px -12px rgba(22,32,48,0.14), 0 4px 12px -2px rgba(22,32,48,0.06), inset 0 1.5px 1px rgba(255,255,255,0.95);
+      --shadow-sm: 0 6px 18px -4px rgba(24,34,48,0.08), inset 0 1px 1px rgba(255,255,255,0.9);
+      --shadow-red: 0 10px 24px -6px rgba(230,25,46,0.45), inset 0 1px 1px rgba(255,255,255,0.45);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      font-family: 'Inter', 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
+      color: var(--text-primary);
+      background:
+        radial-gradient(1200px 800px at 18% 12%, rgba(255,255,255,0.92), transparent 60%),
+        radial-gradient(900px 700px at 85% 85%, rgba(203,213,225,0.65), transparent 65%),
+        linear-gradient(145deg, var(--bg-start) 0%, var(--bg-mid) 52%, var(--bg-end) 100%);
+    }
+    .app { width: 100%; height: 100%; display: flex; flex-direction: column; }
+    .glass-panel {
+      position: relative;
+      background: var(--glass-surface);
+      backdrop-filter: blur(24px) saturate(165%);
+      -webkit-backdrop-filter: blur(24px) saturate(165%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-lg);
+      border-radius: 26px;
+    }
+    .glass-btn {
+      position: relative; display: inline-flex; align-items: center; gap: 7px;
+      padding: 8px 15px; border-radius: 9999px;
+      border: 1px solid rgba(255,255,255,0.88);
+      background: rgba(255,255,255,0.48);
+      backdrop-filter: blur(18px);
+      box-shadow: var(--shadow-sm);
+      color: var(--text-primary); font-size: 13px; font-weight: 560; cursor: pointer;
+      transition: transform 220ms cubic-bezier(0.22,1,0.36,1), background 200ms ease, box-shadow 200ms ease, color 180ms ease;
+    }
+    .glass-btn:hover { transform: translateY(-1px); background: rgba(255,255,255,0.75); }
+    .glass-btn:active { transform: scale(0.96); }
+    .glass-btn.active {
+      background: linear-gradient(135deg, var(--accent-red-bright), var(--accent-red));
+      border-color: rgba(255,190,196,0.65); color: #fff; box-shadow: var(--shadow-red);
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 22px 6px; z-index: 20;
+    }
+    .row { display: flex; align-items: center; gap: 10px; }
+    .clip-badge {
+      display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 9999px;
+      font-size: 13px; font-weight: 600;
+    }
+    .red-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-red); box-shadow: 0 0 10px rgba(230,25,46,0.45); }
+    .mono-tag {
+      font-size: 11px; font-family: 'JetBrains Mono', Consolas, monospace; color: var(--text-secondary);
+      background: rgba(165,176,189,0.22); padding: 2px 8px; border-radius: 999px;
+    }
+    main {
+      flex: 1; min-height: 0; display: flex; gap: 14px; padding: 8px 22px 12px;
+    }
+    .left-rail {
+      width: 110px; padding: 12px 10px; display: flex; flex-direction: column; align-items: center; gap: 10px;
+    }
+    .clip-thumb {
+      width: 100%; aspect-ratio: 16/10; border-radius: 14px; border: 1px solid rgba(255,255,255,0.78);
+      cursor: pointer; position: relative; overflow: hidden;
+      transition: transform 220ms cubic-bezier(0.22,1,0.36,1), box-shadow 220ms ease;
+    }
+    .clip-thumb:hover { transform: scale(1.04); }
+    .clip-thumb.active { border: 2px solid var(--accent-red); box-shadow: 0 8px 20px rgba(230,25,46,0.28); }
+    .clip-thumb span {
+      position: absolute; bottom: 5px; left: 6px; font-size: 10px; font-family: monospace;
+      font-weight: 700; color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,0.7);
+    }
+    .viewport-wrap {
+      flex: 1; padding: 10px; display: flex; position: relative; overflow: hidden;
+    }
+    .viewport-inner {
+      position: relative; width: 100%; height: 100%; border-radius: 18px; overflow: hidden;
+      background: #111418; cursor: ew-resize;
+    }
+    #gradeCanvas { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .badge-ab {
+      position: absolute; top: 14px; padding: 4px 11px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      backdrop-filter: blur(12px); color: #fff; pointer-events: none;
+    }
+    .badge-before { left: 14px; background: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.35); }
+    .badge-after { right: 14px; background: rgba(230,25,46,0.78); border: 1px solid rgba(255,200,205,0.45); }
+    .split-line {
+      position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent-red);
+      box-shadow: 0 0 14px rgba(230,25,46,0.7); pointer-events: none;
+    }
+    .split-knob {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+      padding: 6px 10px; border-radius: 999px; background: var(--accent-red); color: #fff;
+      font-size: 11px; font-weight: 700; border: 1px solid rgba(255,255,255,0.6);
+      box-shadow: 0 6px 18px rgba(230,25,46,0.5);
+    }
+    .transport-pill {
+      position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 10px; padding: 6px 14px; border-radius: 9999px;
+      background: rgba(255,255,255,0.62); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.88);
+      box-shadow: 0 12px 28px rgba(15,23,42,0.18);
+    }
+    .right-rail { width: 248px; display: flex; flex-direction: column; gap: 12px; }
+    .scope-card, .stack-card { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .stack-card { flex: 1; }
+    .layer-pill {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 12px; border-radius: 999px; background: rgba(255,255,255,0.72);
+      border: 1px solid rgba(255,255,255,0.9); box-shadow: var(--shadow-sm); cursor: pointer;
+    }
+    .layer-wire { align-self: center; width: 2px; height: 9px; background: linear-gradient(180deg, rgba(230,25,46,0.55), rgba(165,176,189,0.55)); }
+    .dock-area {
+      position: relative; display: flex; flex-direction: column; align-items: center; padding-bottom: 14px; z-index: 30;
+    }
+    .dock-bar { display: flex; align-items: center; gap: 6px; padding: 7px; border-radius: 9999px; }
+    .dock-tab {
+      position: relative; padding: 10px 18px; border-radius: 9999px; border: none; background: transparent;
+      color: var(--text-primary); font-size: 13px; font-weight: 600; cursor: pointer;
+      transition: all 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .dock-tab.active {
+      background: linear-gradient(135deg, var(--accent-red-bright), var(--accent-red));
+      color: #fff; box-shadow: var(--shadow-red);
+    }
+    .popover {
+      position: absolute; bottom: 74px; width: 520px; max-width: 92vw;
+      padding: 16px 20px; background: var(--glass-strong);
+      transform-origin: bottom center;
+      transition: opacity 220ms ease, transform 300ms cubic-bezier(0.22,1,0.36,1);
+    }
+    .popover.hidden { opacity: 0; transform: translateY(14px) scale(0.95); pointer-events: none; }
+    .slider-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+    .slider-row { display: flex; flex-direction: column; gap: 5px; }
+    .slider-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 550; }
+    input[type="range"] {
+      -webkit-appearance: none; width: 100%; height: 6px; border-radius: 999px;
+      background: rgba(165,176,189,0.38); outline: none; cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #fff, #d7dfe8);
+      border: 2px solid var(--accent-red); box-shadow: 0 3px 10px rgba(230,25,46,0.35);
+    }
+    .puck {
+      position: relative; width: 112px; height: 112px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #ffffff, #d5dde7 68%, #b3beca 100%);
+      border: 2px solid rgba(255,255,255,0.92);
+      box-shadow: inset 0 2px 8px rgba(15,23,42,0.12), 0 10px 24px rgba(15,23,42,0.12);
+      cursor: crosshair;
+    }
+    .puck-dot {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+      width: 14px; height: 14px; border-radius: 50%; background: var(--accent-red);
+      border: 2px solid #fff; box-shadow: 0 2px 8px rgba(230,25,46,0.55); pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <input id="fileInput" type="file" accept="video/*,image/*" hidden />
+  <header>
+    <div class="row">
+      <div class="glass-panel clip-badge">
+        <span class="red-dot"></span>
+        <span id="clipName">A012_ARRI_ALEXA35.MOV</span>
+        <span class="mono-tag" id="clipCodec">ProRes 4444 XQ</span>
+      </div>
+      <button class="glass-btn" id="importBtn">导入本地视频/图片</button>
+    </div>
+    <div class="row">
+      <div class="glass-panel" style="padding:7px 12px;border-radius:999px;font-size:11px;font-family:monospace;color:var(--text-secondary);">
+        GPU: <strong id="gpuLabel" style="color:var(--text-primary);">Detecting...</strong>
+      </div>
+      <button class="glass-btn active" id="splitBtn">A/B 对比</button>
+      <button class="glass-btn" id="resetBtn">复位</button>
+      <button class="glass-btn" id="exportBtn" style="border-color:rgba(230,25,46,0.35);">
+        导出静帧 <span class="red-dot" style="width:7px;height:7px;"></span>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <aside class="glass-panel left-rail">
+      <div style="font-size:11px;font-weight:600;color:var(--text-secondary);">镜头库</div>
+      <div id="clipList" style="width:100%;display:flex;flex-direction:column;gap:10px;"></div>
+    </aside>
+
+    <section class="glass-panel viewport-wrap">
+      <div class="viewport-inner" id="viewportBox">
+        <canvas id="gradeCanvas" width="1280" height="720"></canvas>
+        <span class="badge-ab badge-before" id="badgeBefore">原片 Before</span>
+        <span class="badge-ab badge-after" id="badgeAfter">调色 After</span>
+        <div class="split-line" id="splitLine" style="left:50%;">
+          <div class="split-knob">A/B</div>
+        </div>
+        <div class="transport-pill" id="transportBar">
+          <button class="glass-btn active" id="playBtn" style="padding:6px 12px;">暂停</button>
+          <span id="tcLabel" style="font-family:monospace;font-size:12px;font-weight:600;">00:01:14:08</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="right-rail">
+      <div class="glass-panel scope-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;font-weight:600;">实时示波器</span>
+          <span style="font-size:10px;font-family:monospace;color:var(--text-muted);">PARADE + VEC</span>
+        </div>
+        <canvas id="paradeCanvas" width="220" height="86" style="width:100%;height:86px;border-radius:12px;"></canvas>
+        <div style="display:flex;justify-content:center;">
+          <canvas id="vecCanvas" width="112" height="112" style="width:110px;height:110px;border-radius:50%;"></canvas>
+        </div>
+      </div>
+
+      <div class="glass-panel stack-card">
+        <span style="font-size:12px;font-weight:600;">调色图层栈</span>
+        <div class="layer-pill"><div><div style="font-size:12px;font-weight:600;">原片色彩空间</div><div style="font-size:10px;color:var(--text-muted);">ACEScct Linear</div></div><span class="red-dot"></span></div>
+        <div class="layer-wire"></div>
+        <div class="layer-pill" data-jump="balance"><div><div style="font-size:12px;font-weight:600;">曝光与色彩平衡</div><div style="font-size:10px;color:var(--text-muted);">Lift / Gamma / Gain</div></div><span class="red-dot"></span></div>
+        <div class="layer-wire"></div>
+        <div class="layer-pill" data-jump="lut"><div><div style="font-size:12px;font-weight:600;">胶片 LUT 模拟</div><div style="font-size:10px;color:var(--text-muted);">3D Film Emulation</div></div><span class="red-dot"></span></div>
+      </div>
+    </aside>
+  </main>
+
+  <div class="dock-area">
+    <div class="glass-panel popover" id="popoverCard"></div>
+    <nav class="glass-panel dock-bar" id="dockBar"></nav>
+  </div>
+</div>
+
+<script>
+const CLIPS = [
+  { id: '1', name: 'A012_ARRI_ALEXA35.MOV', codec: 'ProRes 4444 XQ', pal: ['#1a232b', '#c68d6b', '#f2e8dc'], lut: 1, exp: 0.12, con: 1.08 },
+  { id: '2', name: 'A018_ATRIUM_PORTRAIT.MOV', codec: 'ARRIRAW 4.6K', pal: ['#16181c', '#98373e', '#d6dde5'], lut: 2, exp: 0.05, con: 1.18 },
+  { id: '3', name: 'B004_RAIN_TOKYO.R3D', codec: 'REDCODE 8K', pal: ['#0d1b26', '#2e7d9b', '#e63348'], lut: 3, exp: 0.0, con: 1.12 },
+  { id: '4', name: 'C009_SILVER_RUNWAY.MOV', codec: 'ProRes 422 HQ', pal: ['#222529', '#808892', '#f1f4f8'], lut: 4, exp: 0.1, con: 1.24 },
+];
+const LUTS = ['Rec.709 直出', 'Kodak 2383 暖银', '银盐极简正红', 'Tokyo 霓虹冷调', 'Bleach 漂白银灰'];
+const TABS = [
+  { id: 'light', label: '曝光与影调' },
+  { id: 'balance', label: '色彩平衡' },
+  { id: 'lut', label: '胶片 LUT' },
+  { id: 'mask', label: '光学暗角' },
+];
+
+const state = {
+  clip: CLIPS[0],
+  tab: 'balance',
+  playing: true,
+  media: null,
+  params: {
+    exposure: 0.12, contrast: 1.08, saturation: 1.05, temperature: 0.06,
+    tint: -0.02, highlights: -0.1, shadows: 0.14, lutIntensity: 0.85,
+    gammaR: 0, gammaG: 0, gammaB: 0,
+    splitPos: 0.5, splitEnabled: true, lutId: 1, vignette: 0.16,
+  },
+};
+
+// WebGL2 Real-Time Shader (with clean WebGPU status detection)
+const canvas = document.getElementById('gradeCanvas');
+const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true });
+document.getElementById('gpuLabel').textContent = ('gpu' in navigator ? 'WebGPU Ready (GL2 Live)' : 'WebGL2 Live');
+
+const vs = `#version 300 es
+in vec2 a_pos; out vec2 v_uv;
+void main() { v_uv = vec2((a_pos.x+1.)*.5, 1.-(a_pos.y+1.)*.5); gl_Position = vec4(a_pos,0.,1.); }`;
+const fs = `#version 300 es
+precision highp float;
+in vec2 v_uv; out vec4 outColor;
+uniform sampler2D u_tex;
+uniform vec4 u_a; // exp, con, sat, temp
+uniform vec4 u_b; // tint, high, shad, lutMix
+uniform vec4 u_g; // gammaR, gammaG, gammaB, lutId
+uniform vec4 u_s; // splitPos, splitOn, vignette, 0
+float luma(vec3 c){ return dot(c, vec3(.2126,.7152,.0722)); }
+vec3 filmLut(vec3 c, int id) {
+  float l = luma(c);
+  if (id == 1) return mix(vec3(c.r*.92,c.g*1.01,c.b*1.07), vec3(c.r*1.08,c.g*1.01,c.b*.90), smoothstep(.15,.75,l));
+  if (id == 2) { float rm = clamp((c.r - max(c.g,c.b))*3.5,0.,1.); return mix(vec3(pow(l,.95)), c*vec3(1.14,.95,.95), rm*.85); }
+  if (id == 3) return mix(vec3(c.r*.95+.015,c.g*1.02,c.b*1.11), c*vec3(1.04,.98,1.06), smoothstep(.3,.9,l));
+  if (id == 4) { vec3 d = mix(vec3(l), c, .42); return clamp((d-.5)*1.28+.5,0.,1.); }
+  return c;
+}
+void main() {
+  vec4 src = texture(u_tex, v_uv);
+  if (u_s.y > .5 && v_uv.x < u_s.x) { outColor = src; return; }
+  vec3 c = pow(src.rgb, vec3(2.2)) * exp2(u_a.x);
+  c *= vec3(1.+u_a.w*.18, 1.-u_b.x*.14, 1.-u_a.w*.18);
+  c = pow(max(c, 0.0001), 1.0 / max(vec3(0.3), 1.0 + u_g.rgb));
+  float lp = luma(c);
+  c *= 1. + u_b.z*(1.-smoothstep(0.,.45,lp))*.65 + u_b.y*smoothstep(.55,1.,lp)*.55;
+  c = max(.18 * pow(max(c/.18, 0.0001), vec3(u_a.y)), 0.);
+  vec3 g = pow(clamp(c,0.,1.), vec3(1./2.2));
+  g = mix(vec3(luma(g)), g, u_a.z);
+  int lid = int(floor(u_g.w + .5));
+  if (lid > 0) g = mix(g, filmLut(g, lid), u_b.w);
+  float dist = distance(v_uv, vec2(.5))*1.4142;
+  g *= 1. - smoothstep(.45, 1.2, dist)*u_s.z*.72;
+  outColor = vec4(clamp(g,0.,1.), src.a);
+}`;
+
+function mk(t, s) { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); return h; }
+const prog = gl.createProgram();
+gl.attachShader(prog, mk(gl.VERTEX_SHADER, vs));
+gl.attachShader(prog, mk(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(prog);
+const vbo = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, 'a_pos');
+gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const tex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+const synth = document.createElement('canvas'); synth.width = 1280; synth.height = 720;
+const sctx = synth.getContext('2d');
+const scopeScratch = document.createElement('canvas'); scopeScratch.width = 96; scopeScratch.height = 54;
+const scCtx = scopeScratch.getContext('2d', { willReadFrequently: true });
+
+function drawClips() {
+  const box = document.getElementById('clipList');
+  box.innerHTML = '';
+  CLIPS.forEach((c, i) => {
+    const el = document.createElement('div');
+    el.className = 'clip-thumb' + (c.id === state.clip.id ? ' active' : '');
+    el.style.background = `linear-gradient(135deg, ${c.pal[0]}, ${c.pal[1]}, ${c.pal[2]})`;
+    el.innerHTML = `<span>0${i + 1}</span>`;
+    el.onclick = () => {
+      state.clip = c; state.media = null;
+      state.params.lutId = c.lut; state.params.exposure = c.exp; state.params.contrast = c.con;
+      document.getElementById('clipName').textContent = c.name;
+      document.getElementById('clipCodec').textContent = c.codec;
+      drawClips(); renderPopover();
+    };
+    box.appendChild(el);
+  });
+}
+
+function renderDock() {
+  const dock = document.getElementById('dockBar');
+  dock.innerHTML = '';
+  TABS.forEach(t => {
+    const btn = document.createElement('button');
+    btn.className = 'dock-tab' + (state.tab === t.id ? ' active' : '');
+    btn.textContent = t.label;
+    btn.onclick = () => { state.tab = state.tab === t.id ? null : t.id; renderDock(); renderPopover(); };
+    dock.appendChild(btn);
+  });
+}
+
+function mkSlider(label, key, min, max, step) {
+  const wrap = document.createElement('div'); wrap.className = 'slider-row';
+  const v = state.params[key];
+  wrap.innerHTML = `<div class="slider-head"><span>${label}</span><span class="mono-tag">${v.toFixed(2)}</span></div>`;
+  const inp = document.createElement('input');
+  inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = v;
+  inp.oninput = (e) => {
+    state.params[key] = parseFloat(e.target.value);
+    wrap.querySelector('.mono-tag').textContent = state.params[key].toFixed(2);
+  };
+  wrap.appendChild(inp);
+  return wrap;
+}
+
+function renderPopover() {
+  const pop = document.getElementById('popoverCard');
+  if (!state.tab) { pop.classList.add('hidden'); return; }
+  pop.classList.remove('hidden');
+  pop.innerHTML = '';
+  if (state.tab === 'light') {
+    const g = document.createElement('div'); g.className = 'slider-grid';
+    g.append(mkSlider('曝光 Exposure', 'exposure', -2, 2, 0.02), mkSlider('反差 Contrast', 'contrast', 0.5, 1.8, 0.02),
+             mkSlider('高光 Highlights', 'highlights', -1, 1, 0.02), mkSlider('阴影 Shadows', 'shadows', -1, 1, 0.02));
+    pop.appendChild(g);
+  } else if (state.tab === 'balance') {
+    const flex = document.createElement('div'); flex.style.cssText = 'display:flex;align-items:center;gap:22px;';
+    const left = document.createElement('div'); left.style.cssText = 'flex:1;display:flex;flex-direction:column;gap:10px;';
+    left.append(mkSlider('色温 Temp', 'temperature', -1, 1, 0.02), mkSlider('色调 Tint', 'tint', -1, 1, 0.02), mkSlider('饱和度 Sat', 'saturation', 0, 2, 0.02));
+    const puck = document.createElement('div'); puck.className = 'puck'; puck.title = '拖动色彩平衡，双击复位';
+    const dot = document.createElement('div'); dot.className = 'puck-dot'; puck.appendChild(dot);
+    const updDot = () => {
+      dot.style.left = `${50 + state.params.gammaR * 120}%`;
+      dot.style.top = `${50 - state.params.gammaG * 220}%`;
+    };
+    updDot();
+    const onPuck = (e) => {
+      if (e.buttons !== 1 && e.type !== 'pointerdown') return;
+      const r = puck.getBoundingClientRect();
+      const nx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
+      const ny = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height) * 2 - 1));
+      state.params.gammaR = nx * 0.3; state.params.gammaG = -ny * 0.16; state.params.gammaB = -nx * 0.3;
+      updDot();
+    };
+    puck.onpointerdown = onPuck; puck.onpointermove = onPuck;
+    puck.ondblclick = () => { state.params.gammaR = state.params.gammaG = state.params.gammaB = 0; updDot(); };
+    flex.append(left, puck); pop.appendChild(flex);
+  } else if (state.tab === 'lut') {
+    const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;';
+    LUTS.forEach((name, idx) => {
+      const b = document.createElement('button');
+      b.className = 'glass-btn' + (state.params.lutId === idx ? ' active' : '');
+      b.textContent = name; b.style.fontSize = '11px';
+      b.onclick = () => { state.params.lutId = idx; renderPopover(); };
+      row.appendChild(b);
+    });
+    pop.append(row, mkSlider('LUT 混合强度', 'lutIntensity', 0, 1, 0.02));
+  } else if (state.tab === 'mask') {
+    pop.appendChild(mkSlider('光学暗角 Vignette', 'vignette', 0, 1, 0.02));
+  }
+}
+
+// Split Wipe & Controls
+const vpBox = document.getElementById('viewportBox');
+let dragSplit = false;
+const setSplit = (cx) => {
+  const r = vpBox.getBoundingClientRect();
+  state.params.splitPos = Math.max(0.04, Math.min(0.96, (cx - r.left) / r.width));
+  document.getElementById('splitLine').style.left = `${state.params.splitPos * 100}%`;
+};
+vpBox.onpointerdown = (e) => { if (e.target.closest('#transportBar') || !state.params.splitEnabled) return; dragSplit = true; setSplit(e.clientX); };
+vpBox.onpointermove = (e) => { if (dragSplit) setSplit(e.clientX); };
+window.addEventListener('pointerup', () => dragSplit = false);
+
+document.getElementById('splitBtn').onclick = (e) => {
+  state.params.splitEnabled = !state.params.splitEnabled;
+  e.currentTarget.classList.toggle('active', state.params.splitEnabled);
+  const vis = state.params.splitEnabled ? 'block' : 'none';
+  document.getElementById('splitLine').style.display = vis;
+  document.getElementById('badgeBefore').style.display = vis;
+  document.getElementById('badgeAfter').style.display = vis;
+};
+document.getElementById('resetBtn').onclick = () => {
+  Object.assign(state.params, { exposure: 0, contrast: 1, saturation: 1, temperature: 0, tint: 0, highlights: 0, shadows: 0, gammaR: 0, gammaG: 0, gammaB: 0, lutId: 0, vignette: 0.1 });
+  renderPopover();
+};
+document.getElementById('playBtn').onclick = (e) => {
+  state.playing = !state.playing;
+  e.currentTarget.textContent = state.playing ? '暂停' : '播放';
+  if (state.media instanceof HTMLVideoElement) state.playing ? state.media.play() : state.media.pause();
+};
+document.getElementById('importBtn').onclick = () => document.getElementById('fileInput').click();
+document.getElementById('fileInput').onchange = (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const url = URL.createObjectURL(f);
+  document.getElementById('clipName').textContent = f.name;
+  document.getElementById('clipCodec').textContent = f.type.startsWith('video/') ? 'LOCAL VIDEO' : 'STILL RAW';
+  if (f.type.startsWith('video/')) {
+    const v = document.createElement('video'); v.src = url; v.loop = true; v.muted = true; v.playsInline = true;
+    v.onloadeddata = () => { v.play(); state.media = v; };
+  } else {
+    const im = new Image(); im.src = url; im.onload = () => { state.media = im; };
+  }
+};
+document.getElementById('exportBtn').onclick = () => {
+  const a = document.createElement('a'); a.download = 'aether_graded_frame.png';
+  a.href = canvas.toDataURL('image/png'); a.click();
+};
+document.querySelectorAll('[data-jump]').forEach(el => el.onclick = () => {
+  state.tab = el.dataset.jump; renderDock(); renderPopover();
+});
+
+let tick = 0;
+function loop() {
+  if (state.playing) {
+    tick++;
+    if (tick % 6 === 0) {
+      document.getElementById('tcLabel').textContent = `00:01:${String(14 + (Math.floor(tick/24)%45)).padStart(2,'0')}:${String(tick%24).padStart(2,'0')}`;
+    }
+  }
+  let src = synth;
+  if (state.media instanceof HTMLVideoElement && state.media.readyState >= 2) src = state.media;
+  else if (state.media instanceof HTMLImageElement && state.media.complete) src = state.media;
+  else {
+    const [c0, c1, c2] = state.clip.pal;
+    const g = sctx.createLinearGradient(0, 0, 1280, 720);
+    g.addColorStop(0, c0); g.addColorStop(.55, c1); g.addColorStop(1, c2);
+    sctx.fillStyle = g; sctx.fillRect(0, 0, 1280, 720);
+    const drift = Math.sin(tick * 0.015) * 42;
+    const sun = sctx.createRadialGradient(716 + drift, 245, 24, 716 + drift, 245, 420);
+    sun.addColorStop(0, 'rgba(255,246,232,0.92)'); sun.addColorStop(0.5, 'rgba(235,195,165,0.34)'); sun.addColorStop(1, 'rgba(15,20,26,0)');
+    sctx.fillStyle = sun; sctx.fillRect(0, 0, 1280, 720);
+    sctx.fillStyle = 'rgba(18,20,24,0.88)';
+    sctx.beginPath(); sctx.ellipse(614, 660, 165, 240, 0, Math.PI, Math.PI*2); sctx.fill();
+    sctx.beginPath(); sctx.ellipse(614, 324, 74, 96, 0, 0, Math.PI*2); sctx.fill();
+    sctx.fillStyle = '#d42034'; sctx.beginPath(); sctx.ellipse(678, 352, 10, 5, 0, 0, Math.PI*2); sctx.fill();
+  }
+
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.useProgram(prog);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+  const p = state.params;
+  gl.uniform4f(gl.getUniformLocation(prog, 'u_a'), p.exposure, p.contrast, p.saturation, p.temperature);
+  gl.uniform4f(gl.getUniformLocation(prog, 'u_b'), p.tint, p.highlights, p.shadows, p.lutIntensity);
+  gl.uniform4f(gl.getUniformLocation(prog, 'u_g'), p.gammaR, p.gammaG, p.gammaB, p.lutId);
+  gl.uniform4f(gl.getUniformLocation(prog, 'u_s'), p.splitPos, p.splitEnabled ? 1 : 0, p.vignette, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+  if (tick % 3 === 0) {
+    scCtx.drawImage(canvas, 0, 0, 96, 54);
+    const d = scCtx.getImageData(0, 0, 96, 54).data;
+    const pc = document.getElementById('paradeCanvas').getContext('2d');
+    const vc = document.getElementById('vecCanvas').getContext('2d');
+    pc.fillStyle = '#0d1014'; pc.fillRect(0, 0, 220, 86);
+    vc.fillStyle = '#0d1014'; vc.beginPath(); vc.arc(56, 56, 52, 0, Math.PI*2); vc.fill();
+    vc.strokeStyle = 'rgba(255,255,255,0.14)'; vc.beginPath(); vc.arc(56, 56, 48, 0, Math.PI*2); vc.moveTo(8,56); vc.lineTo(104,56); vc.moveTo(56,8); vc.lineTo(56,104); vc.stroke();
+    const rA = [], gA = [], bA = [];
+    vc.fillStyle = 'rgba(240,245,255,0.55)';
+    for (let x = 0; x < 96; x++) {
+      let sr = 0, sg = 0, sb = 0;
+      for (let y = 0; y < 54; y++) {
+        const i = (y * 96 + x) * 4; sr += d[i]; sg += d[i+1]; sb += d[i+2];
+        if ((x + y) % 3 === 0) {
+          const cb = (-0.1687*d[i] - 0.3313*d[i+1] + 0.5*d[i+2]) / 255;
+          const cr = (0.5*d[i] - 0.4187*d[i+1] - 0.0813*d[i+2]) / 255;
+          vc.fillRect(56 + cb*90, 56 - cr*90, 1.5, 1.5);
+        }
+      }
+      rA.push(sr/54); gA.push(sg/54); bA.push(sb/54);
+    }
+    [[rA, 0, 'rgba(255,58,76,.9)'], [gA, 73, 'rgba(84,232,138,.9)'], [bA, 146, 'rgba(92,168,255,.9)']].forEach(([arr, ox, col]) => {
+      pc.strokeStyle = col; pc.lineWidth = 1.4; pc.beginPath();
+      arr.forEach((v, i) => { const x = ox + (i/96)*73, y = 82 - (v/255)*76; i ? pc.lineTo(x,y) : pc.moveTo(x,y); });
+      pc.stroke();
+    });
+  }
+  requestAnimationFrame(loop);
+}
+drawClips(); renderDock(); renderPopover(); loop();
+</script>
+</body>
+</html>
