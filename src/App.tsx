@@ -41,6 +41,13 @@ interface HistorySnapshot {
   selectedAudioId: string | null;
 }
 
+interface ClipWorkspaceState extends HistorySnapshot {
+  selectedNodeId: string;
+  playheadTime: number;
+  undoStack: HistorySnapshot[];
+  redoStack: HistorySnapshot[];
+}
+
 function makeInitialVideoSegment(clip: ClipItem): VideoSegment {
   const initialNodes = clip.defaultNodes ? structuredClone(clip.defaultNodes) : createDefaultNodes();
   const initialOuts = clip.defaultOutputInputs ?? [initialNodes[initialNodes.length - 1]?.id ?? SOURCE_PORT_ID];
@@ -105,6 +112,31 @@ export const App: React.FC = () => {
   const rendererRef = useRef<GpuGradingRenderer | null>(null);
   const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
   const detachedAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const clipWorkspacesRef = useRef<Record<string, ClipWorkspaceState>>({});
+
+  const saveActiveClipWorkspace = useCallback(() => {
+    if (!activeClip) return;
+    clipWorkspacesRef.current[activeClip.id] = {
+      videoSegments: structuredClone(videoSegments),
+      audioSegments: structuredClone(audioSegments),
+      selectedSegId,
+      selectedAudioId,
+      selectedNodeId,
+      playheadTime,
+      undoStack: structuredClone(undoStack),
+      redoStack: structuredClone(redoStack),
+    };
+  }, [
+    activeClip,
+    audioSegments,
+    playheadTime,
+    redoStack,
+    selectedAudioId,
+    selectedNodeId,
+    selectedSegId,
+    undoStack,
+    videoSegments,
+  ]);
 
   const pushHistory = useCallback(
     (throttleMs = 0) => {
@@ -390,31 +422,58 @@ export const App: React.FC = () => {
     [eyedropperMode, handleUpdateSelectedNodeParams],
   );
 
-  const mountClipToViewport = useCallback((clip: ClipItem) => {
-    setIsPlaying(false);
-    setPlayheadTime(0);
-    setActiveClip(clip);
+  const mountClipToViewport = useCallback(
+    (clip: ClipItem) => {
+      if (activeClip?.id === clip.id) return;
+      saveActiveClipWorkspace();
 
-    const seg = makeInitialVideoSegment(clip);
-    setVideoSegments([seg]);
-    setSelectedSegId(seg.id);
-    setSelectedNodeId(seg.nodes[0]?.id ?? '');
-    setAudioSegments([]);
-    setUndoStack([]);
-    setRedoStack([]);
+      setIsPlaying(false);
+      setActiveClip(clip);
 
-    if (clip.isVideo && clip.srcUrl && hiddenVideoRef.current) {
-      const video = hiddenVideoRef.current;
-      video.src = clip.srcUrl;
-      video.load();
-      video.onloadeddata = () => setMediaEl(video);
-      setTimelineOpen(true);
-    } else if (clip.srcUrl) {
-      const img = new Image();
-      img.src = clip.srcUrl;
-      img.onload = () => setMediaEl(img);
-    }
-  }, []);
+      const saved = clipWorkspacesRef.current[clip.id];
+      if (saved) {
+        setVideoSegments(structuredClone(saved.videoSegments));
+        setAudioSegments(structuredClone(saved.audioSegments));
+        setSelectedSegId(saved.selectedSegId);
+        setSelectedAudioId(saved.selectedAudioId);
+        setSelectedNodeId(saved.selectedNodeId);
+        setPlayheadTime(saved.playheadTime);
+        setUndoStack(structuredClone(saved.undoStack));
+        setRedoStack(structuredClone(saved.redoStack));
+      } else {
+        const seg = makeInitialVideoSegment(clip);
+        setVideoSegments([seg]);
+        setSelectedSegId(seg.id);
+        setSelectedAudioId(null);
+        setSelectedNodeId(seg.nodes[0]?.id ?? '');
+        setPlayheadTime(0);
+        setUndoStack([]);
+        setRedoStack([]);
+      }
+
+      if (clip.isVideo && clip.srcUrl && hiddenVideoRef.current) {
+        const video = hiddenVideoRef.current;
+        video.onloadedmetadata = null;
+        video.onloadeddata = null;
+        video.oncanplay = null;
+        video.src = clip.srcUrl;
+        video.preload = 'auto';
+        video.load();
+        const showVid = () => setMediaEl(video);
+        video.onloadedmetadata = () => {
+          if (video.currentTime === 0) video.currentTime = 0.001;
+          if (video.readyState >= 2) showVid();
+        };
+        video.onloadeddata = showVid;
+        video.oncanplay = showVid;
+      } else if (clip.srcUrl) {
+        const img = new Image();
+        img.src = clip.srcUrl;
+        img.onload = () => setMediaEl(img);
+      }
+    },
+    [activeClip?.id, saveActiveClipWorkspace],
+  );
 
   const loadLocalFile = (file: File) => {
     const url = URL.createObjectURL(file);
@@ -424,6 +483,7 @@ export const App: React.FC = () => {
       const video = hiddenVideoRef.current;
       video.onloadedmetadata = null;
       video.onloadeddata = null;
+      video.oncanplay = null;
       video.src = url;
       video.preload = 'auto';
       video.muted = true;
@@ -433,6 +493,8 @@ export const App: React.FC = () => {
       const finalizeVideo = () => {
         if (initialized) return;
         initialized = true;
+        saveActiveClipWorkspace();
+
         const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10;
         const imported: ClipItem = {
           id: `local-${Date.now()}`,
@@ -450,6 +512,7 @@ export const App: React.FC = () => {
         setActiveClip(imported);
         setVideoSegments([seg]);
         setSelectedSegId(seg.id);
+        setSelectedAudioId(null);
         setSelectedNodeId(seg.nodes[0]?.id ?? '');
         setAudioSegments([]);
         setUndoStack([]);
@@ -457,13 +520,18 @@ export const App: React.FC = () => {
         setPlayheadTime(0);
         setIsPlaying(false);
         setMediaEl(video);
-        setTimelineOpen(true);
 
         void extractVideoThumbnails(url, dur, 18).then((thumbs) => {
           if (thumbs.length > 0) {
             setVideoSegments((prev) =>
               prev.map((s) => (s.clipId === imported.id ? { ...s, thumbnails: thumbs } : s)),
             );
+            const cached = clipWorkspacesRef.current[imported.id];
+            if (cached) {
+              cached.videoSegments = cached.videoSegments.map((s) =>
+                s.clipId === imported.id ? { ...s, thumbnails: thumbs } : s,
+              );
+            }
           }
         });
       };
@@ -478,6 +546,7 @@ export const App: React.FC = () => {
       const img = new Image();
       img.src = url;
       img.onload = () => {
+        saveActiveClipWorkspace();
         const imported: ClipItem = {
           id: `local-${Date.now()}`,
           name: file.name,
@@ -495,6 +564,7 @@ export const App: React.FC = () => {
         setMediaEl(img);
         setVideoSegments([seg]);
         setSelectedSegId(seg.id);
+        setSelectedAudioId(null);
         setSelectedNodeId(seg.nodes[0]?.id ?? '');
         setAudioSegments([]);
         setUndoStack([]);
@@ -963,7 +1033,7 @@ export const App: React.FC = () => {
             onTogglePlay={() => setIsPlaying((p) => !p)}
             onSeekZero={() => handleSeek(0)}
             onSplitChange={setSplitPosition}
-            onMaskMove={(x, y) => handleUpdateSelectedNodeParams({ maskX: x, maskY: y })}
+            onMaskTransform={handleUpdateSelectedNodeParams}
             onPolygonVertexMove={(idx, x, y) => {
               if (!selectedNode) return;
               const nextPoly = selectedNode.params.maskPolygon.map((pt, i) =>

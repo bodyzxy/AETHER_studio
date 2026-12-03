@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Pause, SkipBack, Maximize2, Minimize2, Upload, Pipette } from 'lucide-react';
+import { Play, Pause, SkipBack, Maximize2, Minimize2, Upload, Pipette, RotateCw } from 'lucide-react';
 import { GpuGradingRenderer, type ActiveBackend, type ScopeTelemetry } from '../engine/webgpuPipeline';
-import type { ClipItem, EyedropperMode, GradeNode, GradeSceneState } from '../types/grading';
+import type { ClipItem, EyedropperMode, GradeNode, GradeSceneState, NodeGradeParams } from '../types/grading';
 import { GlassButton } from './GlassButton';
 
 interface CinemaViewportProps {
@@ -18,7 +18,7 @@ interface CinemaViewportProps {
   onTogglePlay: () => void;
   onSeekZero: () => void;
   onSplitChange: (pos: number) => void;
-  onMaskMove: (x: number, y: number) => void;
+  onMaskTransform: (patch: Partial<NodeGradeParams>) => void;
   onPolygonVertexMove: (index: number, x: number, y: number) => void;
   onDropFile: (file: File) => void;
   onImportMedia: () => void;
@@ -37,6 +37,8 @@ function formatTimecode(seconds: number): string {
   return [hrs, mins, secs, frames].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
+type MaskDragHandle = 'split' | 'mask-move' | 'mask-width' | 'mask-height' | 'mask-rotate' | null;
+
 export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   scene,
   selectedNode,
@@ -51,7 +53,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   onTogglePlay,
   onSeekZero,
   onSplitChange,
-  onMaskMove,
+  onMaskTransform,
   onPolygonVertexMove,
   onDropFile,
   onImportMedia,
@@ -64,7 +66,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<GpuGradingRenderer | null>(null);
 
-  const [draggingMode, setDraggingMode] = useState<'split' | 'mask' | null>(null);
+  const [dragHandle, setDragHandle] = useState<MaskDragHandle>(null);
   const [dragPolyIdx, setDragPolyIdx] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -138,7 +140,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         await document.exitFullscreen();
       }
     } catch {
-      // Fallback fixed-inset studio fullscreen handles WebView cleanly
+      // Fallback fixed-inset studio fullscreen
     }
   };
 
@@ -166,6 +168,52 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       rx: Math.min(0.98, Math.max(0.02, (clientX - rect.left) / rect.width)),
       ry: Math.min(0.98, Math.max(0.02, (clientY - rect.top) / rect.height)),
     };
+  };
+
+  const handleMaskPointerMove = (rx: number, ry: number) => {
+    if (!selectedNode || !dragHandle) return;
+    const p = selectedNode.params;
+
+    if (dragHandle === 'split') {
+      onSplitChange(rx);
+      return;
+    }
+    if (dragHandle === 'mask-move') {
+      onMaskTransform({
+        maskX: Number(rx.toFixed(3)),
+        maskY: Number(ry.toFixed(3)),
+      });
+      return;
+    }
+
+    // Aspect-corrected delta relative to mask center (matches shader's 1.7777 aspect factor)
+    const dx = (rx - p.maskX) * 1.7777;
+    const dy = ry - p.maskY;
+
+    if (dragHandle === 'mask-rotate') {
+      if (p.maskShape === 'gradient') {
+        const ang = Math.atan2(dy, dx);
+        onMaskTransform({ maskAngle: Number(ang.toFixed(3)) });
+      } else {
+        // Top stem is at local (0, -ry), so atan2(dx, -dy) aligns handle cleanly to pointer
+        const ang = Math.atan2(dx, -dy);
+        onMaskTransform({ maskAngle: Number(ang.toFixed(3)) });
+      }
+      return;
+    }
+
+    const cosA = Math.cos(p.maskAngle);
+    const sinA = Math.sin(p.maskAngle);
+    const localX = dx * cosA + dy * sinA;
+    const localY = -dx * sinA + dy * cosA;
+
+    if (dragHandle === 'mask-width') {
+      const nextR = Math.max(0.06, Math.min(0.9, Math.abs(localX)));
+      onMaskTransform({ maskRadius: Number(nextR.toFixed(3)) });
+    } else if (dragHandle === 'mask-height') {
+      const nextRY = Math.max(0.06, Math.min(0.9, Math.abs(localY)));
+      onMaskTransform({ maskRadiusY: Number(nextRY.toFixed(3)) });
+    }
   };
 
   const showMaskOverlay = Boolean(mediaElement && selectedNode?.enabled && selectedNode.params.maskEnabled);
@@ -230,7 +278,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             return;
           }
           if (scene.splitEnabled) {
-            setDraggingMode('split');
+            setDragHandle('split');
             onSplitChange(rx);
           }
         }}
@@ -240,15 +288,16 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             onPolygonVertexMove(dragPolyIdx, rx, ry);
             return;
           }
-          if (draggingMode === 'split') onSplitChange(rx);
-          else if (draggingMode === 'mask') onMaskMove(rx, ry);
+          if (dragHandle) {
+            handleMaskPointerMove(rx, ry);
+          }
         }}
         onPointerUp={() => {
-          setDraggingMode(null);
+          setDragHandle(null);
           setDragPolyIdx(null);
         }}
         onPointerLeave={() => {
-          setDraggingMode(null);
+          setDragHandle(null);
           setDragPolyIdx(null);
         }}
       >
@@ -265,7 +314,6 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           }}
         />
 
-        {/* Eyedropper Mode Banner */}
         {eyedropperMode && mediaElement && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
@@ -291,7 +339,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             <span>
               {eyedropperMode === 'whiteBalance'
                 ? '吸管模式：点击画面中的中性灰/白色区域自动校准白平衡'
-                : '吸管模式：点击画面中想要抠像的颜色区域（如肤色、天空）'}
+                : '吸管模式：点击画面中想要抠像的颜色区域'}
             </span>
             <button
               onClick={onCancelEyedropper}
@@ -302,7 +350,6 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           </div>
         )}
 
-        {/* Empty Dropzone */}
         {!mediaElement && (
           <div
             style={{
@@ -346,32 +393,128 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           </div>
         )}
 
-        {/* Interactive Power Window Mask Overlays (Ellipse / Rect / Gradient / Polygon) */}
+        {/* Direct On-Canvas Interactive Mask Handles (Center + Width + Height + Rotation) */}
         {showMaskOverlay && selectedNode && !eyedropperMode && (
           <>
             {(maskShape === 'ellipse' || maskShape === 'rect') && (
               <div
                 onPointerDown={(e) => {
                   e.stopPropagation();
-                  setDraggingMode('mask');
+                  setDragHandle('mask-move');
                 }}
+                title="拖动移动蒙版中心 · 拖动边缘手柄拉伸宽高或旋转"
                 style={{
                   position: 'absolute',
                   left: `${selectedNode.params.maskX * 100}%`,
                   top: `${selectedNode.params.maskY * 100}%`,
-                  width: `${selectedNode.params.maskRadius * 112}%`,
+                  width: `${selectedNode.params.maskRadius * 112.5}%`,
                   height: `${selectedNode.params.maskRadiusY * 200}%`,
                   transform: `translate(-50%, -50%) rotate(${maskAngleDeg}deg)`,
                   borderRadius: maskShape === 'ellipse' ? '50%' : 6,
                   border: '1.5px dashed rgba(255, 255, 255, 0.92)',
-                  boxShadow: '0 0 0 1px rgba(223, 27, 47, 0.75)',
-                  cursor: 'grab',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
+                  boxShadow: '0 0 0 1px rgba(223, 27, 47, 0.78)',
+                  cursor: 'move',
                 }}
               >
-                <div style={{ width: 10, height: 10, borderRadius: '50%', background: 'var(--accent-red)', border: '2px solid #fff' }} />
+                {/* Center Dot */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: '50%',
+                    transform: 'translate(-50%, -50%)',
+                    width: 10,
+                    height: 10,
+                    borderRadius: '50%',
+                    background: '#df1b2f',
+                    border: '2px solid #fff',
+                    pointerEvents: 'none',
+                  }}
+                />
+
+                {/* Top Rotation Stem Handle */}
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDragHandle('mask-rotate');
+                  }}
+                  title="拖动旋转蒙版角度"
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: -26,
+                    transform: 'translateX(-50%)',
+                    width: 20,
+                    height: 20,
+                    borderRadius: '50%',
+                    background: 'rgba(255,255,255,0.95)',
+                    border: '1.5px solid #df1b2f',
+                    color: '#df1b2f',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'grab',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
+                  }}
+                >
+                  <RotateCw size={10} />
+                </div>
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: -8,
+                    width: 1.5,
+                    height: 8,
+                    background: '#fff',
+                    transform: 'translateX(-50%)',
+                    pointerEvents: 'none',
+                  }}
+                />
+
+                {/* Right Width Handle */}
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDragHandle('mask-width');
+                  }}
+                  title="拖动拉伸宽度"
+                  style={{
+                    position: 'absolute',
+                    right: -6,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    width: 11,
+                    height: 18,
+                    borderRadius: 4,
+                    background: '#ffffff',
+                    border: '1.5px solid #df1b2f',
+                    cursor: 'ew-resize',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.35)',
+                  }}
+                />
+
+                {/* Bottom Height Handle */}
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDragHandle('mask-height');
+                  }}
+                  title="拖动拉伸高度"
+                  style={{
+                    position: 'absolute',
+                    bottom: -6,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    width: 18,
+                    height: 11,
+                    borderRadius: 4,
+                    background: '#ffffff',
+                    border: '1.5px solid #df1b2f',
+                    cursor: 'ns-resize',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.35)',
+                  }}
+                />
               </div>
             )}
 
@@ -379,7 +522,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
               <div
                 onPointerDown={(e) => {
                   e.stopPropagation();
-                  setDraggingMode('mask');
+                  setDragHandle('mask-move');
                 }}
                 style={{
                   position: 'absolute',
@@ -390,13 +533,36 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                   transform: `translate(-50%, -50%) rotate(${maskAngleDeg + 90}deg)`,
                   background: 'rgba(255,255,255,0.9)',
                   boxShadow: '0 0 8px rgba(223,27,47,0.8)',
-                  cursor: 'grab',
+                  cursor: 'move',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
               >
                 <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#df1b2f', border: '2px solid #fff' }} />
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDragHandle('mask-rotate');
+                  }}
+                  title="拖动旋转渐变方向"
+                  style={{
+                    position: 'absolute',
+                    right: -12,
+                    width: 18,
+                    height: 18,
+                    borderRadius: '50%',
+                    background: '#fff',
+                    border: '1.5px solid #df1b2f',
+                    color: '#df1b2f',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'grab',
+                  }}
+                >
+                  <RotateCw size={9} />
+                </div>
               </div>
             )}
 
