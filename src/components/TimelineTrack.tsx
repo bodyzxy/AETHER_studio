@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Reorder, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import {
   Scissors,
   Volume2,
@@ -26,6 +26,9 @@ import {
   type VideoSegment,
 } from '../types/grading';
 
+export const NEW_SUBTRACK_TARGET = '__NEW_SUBTRACK__';
+export const NEW_AUDIO_TRACK_TARGET = '__NEW_AUDIO_TRACK__';
+
 interface TimelineTrackProps {
   tracks: TimelineTrackMeta[];
   videoSegments: VideoSegment[];
@@ -50,14 +53,20 @@ interface TimelineTrackProps {
   onDetachAudio: () => void;
   onToggleMuteSelected: () => void;
   onDeleteSelected: () => void;
-  onReorderMainSegments: (nextMain: VideoSegment[]) => void;
-  onMoveOverlaySegment: (id: string, nextStart: number) => void;
+  onMoveVideoSegment: (
+    segId: string,
+    targetTrackId: string,
+    targetStartTime: number,
+    insertIndexInMain?: number,
+  ) => void;
   onTrimVideoSegment: (id: string, nextIn: number, nextOut: number, nextStart?: number) => void;
   onUpdateVideoSegment: (id: string, patch: Partial<VideoSegment>) => void;
-  onMoveAudioSegment: (id: string, nextStart: number) => void;
+  onMoveAudioSegment: (id: string, nextStart: number, targetTrackId?: string) => void;
   onTrimAudioSegment: (id: string, nextIn: number, nextOut: number, nextStart: number) => void;
   onUpdateAudioSegment: (id: string, patch: Partial<AudioSegment>) => void;
   onDuplicateToSubTrack: (trackId: string) => void;
+  onDropExternalFileToTrack: (file: File, trackId: string, atTime: number) => void;
+  onDropClipIdToTrack: (clipId: string, trackId: string, atTime: number) => void;
   onToggleKeyframe: () => void;
   onDeleteKeyframe: (segId: string, kfId: string) => void;
   onClose: () => void;
@@ -107,6 +116,17 @@ const SharpBtn: React.FC<
   </button>
 );
 
+interface SegDragState {
+  segId: string;
+  origTrackId: string;
+  origStart: number;
+  startClientX: number;
+  startClientY: number;
+  dx: number;
+  dy: number;
+  hoverTrackId: string | null;
+}
+
 export const TimelineTrack: React.FC<TimelineTrackProps> = ({
   tracks,
   videoSegments,
@@ -131,22 +151,27 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
   onDetachAudio,
   onToggleMuteSelected,
   onDeleteSelected,
-  onReorderMainSegments,
-  onMoveOverlaySegment,
+  onMoveVideoSegment,
   onTrimVideoSegment,
   onUpdateVideoSegment,
   onMoveAudioSegment,
   onTrimAudioSegment,
   onUpdateAudioSegment,
   onDuplicateToSubTrack,
+  onDropExternalFileToTrack,
+  onDropClipIdToTrack,
   onToggleKeyframe,
   onDeleteKeyframe,
   onClose,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const trackRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
   const [containerWidth, setContainerWidth] = useState<number>(700);
   const [zoomFactor, setZoomFactor] = useState<number>(1);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [segDrag, setSegDrag] = useState<SegDragState | null>(null);
+  const [fileDragOverTrackId, setFileDragOverTrackId] = useState<string | null>(null);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -172,12 +197,27 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
   const mainTrack = tracks.find((t) => t.kind === 'video' && t.isMain) ?? tracks[0];
   const mainSegments = videoSegments.filter((s) => s.trackId === mainTrack?.id);
 
-  const seekFromClientX = (clientX: number) => {
+  // Precompute sequential start times for Main Track V1 segments
+  const mainStartTimes = useMemo(() => {
+    const map = new Map<string, number>();
+    let acc = 0;
+    for (const seg of mainSegments) {
+      map.set(seg.id, acc);
+      acc += getSegmentTimelineDuration(seg);
+    }
+    return map;
+  }, [mainSegments]);
+
+  const timeFromClientX = (clientX: number) => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el) return 0;
     const rect = el.getBoundingClientRect();
-    const x = clientX - rect.left + el.scrollLeft - 4;
-    const raw = Math.max(0, Math.min(safeDuration, x / pxPerSec));
+    const x = clientX - rect.left + el.scrollLeft - 6;
+    return Math.max(0, Math.min(safeDuration, x / pxPerSec));
+  };
+
+  const seekFromClientX = (clientX: number) => {
+    const raw = timeFromClientX(clientX);
     const snapped = pxPerSec >= 120 ? Math.round(raw * FPS) / FPS : raw;
     onSeek(snapped);
   };
@@ -185,6 +225,48 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
   const stepFrame = (deltaFrames: number) => {
     const next = Math.max(0, Math.min(safeDuration, playheadTime + deltaFrames / FPS));
     onSeek(Number(next.toFixed(4)));
+  };
+
+  const detectHoverVideoTrack = (clientY: number): string => {
+    const videoTracks = tracks.filter((t) => t.kind === 'video');
+    if (videoTracks.length === 0) return NEW_SUBTRACK_TARGET;
+
+    const topEl = trackRowRefs.current[videoTracks[0].id];
+    if (topEl) {
+      const topRect = topEl.getBoundingClientRect();
+      // Dragging above the topmost video track -> auto-create a new overlay track!
+      if (clientY < topRect.top + 4) {
+        return NEW_SUBTRACK_TARGET;
+      }
+    }
+
+    for (const tr of videoTracks) {
+      const el = trackRowRefs.current[tr.id];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (clientY >= r.top && clientY <= r.bottom) {
+        return tr.id;
+      }
+    }
+    return mainTrack?.id ?? videoTracks[videoTracks.length - 1].id;
+  };
+
+  const handleTrackDrop = (e: React.DragEvent, targetTrackId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFileDragOverTrackId(null);
+    const atTime = Number(timeFromClientX(e.clientX).toFixed(2));
+
+    const clipId = e.dataTransfer.getData('application/x-aether-clip');
+    if (clipId) {
+      onDropClipIdToTrack(clipId, targetTrackId, atTime);
+      return;
+    }
+
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      onDropExternalFileToTrack(file, targetTrackId, atTime);
+    }
   };
 
   const ticks = useMemo(() => {
@@ -211,6 +293,232 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
     }
     return list;
   }, [pxPerSec, safeDuration]);
+
+  // Unified segment renderer so BOTH Main V1 and Overlay V2/V3 show identical filmstrip thumbnails, trim handles, and keyframes!
+  const renderVideoSegmentCard = (
+    seg: VideoSegment,
+    segIdx: number,
+    segStartTime: number,
+    isMainTrack: boolean,
+  ) => {
+    const dur = getSegmentTimelineDuration(seg);
+    const segW = Math.max(40, (dur / safeDuration) * trackWidth - (isMainTrack && segIdx < mainSegments.length - 1 ? 2 : 0));
+    const isSel = seg.id === selectedSegId;
+    const isDraggingThis = segDrag?.segId === seg.id;
+    const leftPx = isMainTrack ? undefined : Math.min(trackWidth - segW, segStartTime * pxPerSec);
+
+    const thumbs = seg.thumbnails ?? [];
+    const thumbSlices: string[] = [];
+    if (thumbs.length > 0) {
+      const count = Math.max(2, Math.min(20, Math.floor(segW / 44)));
+      for (let k = 0; k < count; k++) {
+        const tPos = seg.sourceIn + ((k + 0.5) / count) * (seg.sourceOut - seg.sourceIn);
+        const ratio = Math.max(0, Math.min(0.999, tPos / Math.max(0.5, seg.maxSourceDuration)));
+        const tIdx = Math.min(thumbs.length - 1, Math.floor(ratio * thumbs.length));
+        thumbSlices.push(thumbs[tIdx]);
+      }
+    }
+
+    return (
+      <div
+        key={seg.id}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          onSelectVideoSeg(seg.id);
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setSegDrag({
+            segId: seg.id,
+            origTrackId: seg.trackId,
+            origStart: segStartTime,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            dx: 0,
+            dy: 0,
+            hoverTrackId: seg.trackId,
+          });
+        }}
+        onPointerMove={(e) => {
+          if (!segDrag || segDrag.segId !== seg.id) return;
+          const dx = e.clientX - segDrag.startClientX;
+          const dy = e.clientY - segDrag.startClientY;
+          const hoverTrackId = Math.abs(dy) > 18 ? detectHoverVideoTrack(e.clientY) : seg.trackId;
+          setSegDrag((prev) => (prev ? { ...prev, dx, dy, hoverTrackId } : null));
+        }}
+        onPointerUp={(e) => {
+          if (!segDrag || segDrag.segId !== seg.id) return;
+          e.stopPropagation();
+          const dx = e.clientX - segDrag.startClientX;
+          const dy = e.clientY - segDrag.startClientY;
+          const movedDist = Math.hypot(dx, dy);
+
+          if (movedDist > 6) {
+            const targetTrackId = Math.abs(dy) > 18 ? detectHoverVideoTrack(e.clientY) : seg.trackId;
+            const targetStart = Math.max(0, Number((segDrag.origStart + dx / pxPerSec).toFixed(2)));
+
+            if (targetTrackId === mainTrack?.id) {
+              // Compute insertion index within Main Track
+              let insertIdx = 0;
+              for (let i = 0; i < mainSegments.length; i++) {
+                const s = mainSegments[i];
+                if (s.id === seg.id) continue;
+                const sStart = mainStartTimes.get(s.id) ?? 0;
+                const sMid = sStart + getSegmentTimelineDuration(s) * 0.5;
+                if (targetStart > sMid) insertIdx++;
+              }
+              onMoveVideoSegment(seg.id, targetTrackId, targetStart, insertIdx);
+            } else {
+              onMoveVideoSegment(seg.id, targetTrackId, targetStart);
+            }
+          }
+          setSegDrag(null);
+        }}
+        onPointerCancel={() => setSegDrag(null)}
+        title="左右拖动移动位置 · 向上拖动可直接移入/新建副视频轨 · 拖动边缘可裁剪"
+        style={{
+          position: isMainTrack ? 'relative' : 'absolute',
+          left: leftPx,
+          top: isMainTrack ? undefined : 2,
+          width: segW,
+          marginRight: isMainTrack && segIdx < mainSegments.length - 1 ? 2 : 0,
+          height: isMainTrack ? 48 : 44,
+          borderRadius: 4,
+          background: '#161b22',
+          border: isSel ? '2px solid #df1b2f' : '1px solid rgba(15,23,42,0.28)',
+          color: '#fff',
+          cursor: isDraggingThis ? 'grabbing' : 'grab',
+          overflow: 'hidden',
+          flexShrink: 0,
+          transform: isDraggingThis ? `translate(${segDrag.dx}px, ${segDrag.dy}px)` : undefined,
+          zIndex: isDraggingThis ? 40 : isSel ? 6 : 2,
+          boxShadow: isDraggingThis ? '0 14px 28px rgba(223,27,47,0.35)' : undefined,
+          opacity: isDraggingThis ? 0.92 : 1,
+        }}
+      >
+        {/* Filmstrip Video Preview Thumbnails */}
+        {thumbSlices.length > 0 && (
+          <div style={{ position: 'absolute', inset: 0, display: 'flex', pointerEvents: 'none' }}>
+            {thumbSlices.map((src, ti) => (
+              <img
+                key={ti}
+                src={src}
+                alt=""
+                draggable={false}
+                style={{
+                  flex: 1,
+                  height: '100%',
+                  objectFit: 'cover',
+                  borderRight: '1px solid rgba(0,0,0,0.22)',
+                }}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Left Trim Handle */}
+        <div
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const sx = e.clientX;
+            const origIn = seg.sourceIn;
+            const origStart = seg.timelineStart;
+            const onMove = (ev: PointerEvent) => {
+              const dt = ((ev.clientX - sx) / pxPerSec) * seg.playbackRate;
+              const nextIn = Math.max(0, Math.min(seg.sourceOut - 0.25, origIn + dt));
+              const startDelta = (nextIn - origIn) / seg.playbackRate;
+              onTrimVideoSegment(
+                seg.id,
+                Number(nextIn.toFixed(3)),
+                seg.sourceOut,
+                isMainTrack ? undefined : Math.max(0, Number((origStart + startDelta).toFixed(2))),
+              );
+            };
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+          }}
+          title="向右拖动裁剪片头"
+          style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 6, background: 'rgba(255,255,255,0.45)', cursor: 'ew-resize', zIndex: 8 }}
+        />
+
+        {/* Right Trim Handle */}
+        <div
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const sx = e.clientX;
+            const origOut = seg.sourceOut;
+            const onMove = (ev: PointerEvent) => {
+              const dt = ((ev.clientX - sx) / pxPerSec) * seg.playbackRate;
+              const nextOut = Math.min(seg.maxSourceDuration, Math.max(seg.sourceIn + 0.25, origOut + dt));
+              onTrimVideoSegment(seg.id, seg.sourceIn, Number(nextOut.toFixed(3)));
+            };
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+          }}
+          title="向左拖动裁剪片尾"
+          style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 6, background: 'rgba(255,255,255,0.45)', cursor: 'ew-resize', zIndex: 8 }}
+        />
+
+        {/* Keyframe Diamonds */}
+        {seg.keyframes.map((kf) => (
+          <button
+            key={kf.id}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteKeyframe(seg.id, kf.id);
+            }}
+            title={`关键帧 @ ${kf.timeOffset.toFixed(2)}s（点击删除）`}
+            style={{
+              position: 'absolute',
+              left: Math.max(8, Math.min(segW - 12, (kf.timeOffset / dur) * segW)),
+              bottom: 3,
+              width: 8,
+              height: 8,
+              background: '#ffcf33',
+              border: '1px solid #111',
+              transform: 'rotate(45deg)',
+              cursor: 'pointer',
+              zIndex: 9,
+            }}
+          />
+        ))}
+
+        {/* Overlay Info Header */}
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 3,
+            padding: '2px 8px',
+            background: 'linear-gradient(180deg, rgba(10,14,20,0.74), transparent)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: 9.5,
+            pointerEvents: 'none',
+          }}
+        >
+          <span style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {isMainTrack ? `#${segIdx + 1} ` : ''}{seg.name} {seg.playbackRate !== 1 ? `(${seg.playbackRate}x)` : ''}
+          </span>
+          <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
+            {seg.transitionIn.kind !== 'none' && (
+              <span style={{ background: '#df1b2f', padding: '0 4px', borderRadius: 2 }}>{seg.transitionIn.kind}</span>
+            )}
+            <span style={{ background: 'rgba(0,0,0,0.55)', padding: '0 4px', borderRadius: 2 }}>{dur.toFixed(1)}s</span>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <motion.section
@@ -272,22 +580,23 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
           <SharpBtn onClick={onToggleMuteSelected} disabled={!selectedVideo && !selectedAudio}>
             {isSelectedMuted ? <VolumeX size={11.5} color="#df1b2f" /> : <Volume2 size={11.5} />}
           </SharpBtn>
-          <SharpBtn onClick={onToggleKeyframe} disabled={!selectedVideo} title="在当前时间打/更新调色关键帧 (曝光/饱和/蒙版)">
+          <SharpBtn onClick={onToggleKeyframe} disabled={!selectedVideo} title="在当前时间打/更新调色关键帧">
             <Diamond size={11} color="#df1b2f" /><span>关键帧</span>
           </SharpBtn>
-          <SharpBtn danger onClick={onDeleteSelected} disabled={(!selectedVideo || mainSegments.length <= 1) && !selectedAudio}>
+          <SharpBtn danger onClick={onDeleteSelected} disabled={(!selectedVideo || (selectedVideo.trackId === mainTrack?.id && mainSegments.length <= 1)) && !selectedAudio}>
             <Trash2 size={11.5} />
           </SharpBtn>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ fontSize: 10, color: '#64748b' }}>片段往上拖可自动建副轨 · 支持拖入视频/音乐到轨道</span>
           <SharpBtn onClick={() => onAddTrack('video')} title="新建副视频轨"><Plus size={11} /><span>副视频轨</span></SharpBtn>
           <SharpBtn onClick={() => onAddTrack('audio')} title="新建副音频轨"><Plus size={11} /><span>音频轨</span></SharpBtn>
           <SharpBtn onClick={onClose} style={{ padding: '0 6px' }} title="收起轨道"><X size={11.5} /></SharpBtn>
         </div>
       </div>
 
-      {/* Row 2: Contextual Segment Inspector (Speed / Volume / Fade / Transition) */}
+      {/* Row 2: Contextual Segment Inspector */}
       {(selectedVideo || selectedAudio) && (
         <div
           style={{
@@ -397,11 +706,11 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
         </div>
       )}
 
-      {/* Row 3: Fixed Max-Height Multi-Track Body (Scrolls vertically when many tracks exist -> NEVER squishes video!) */}
+      {/* Row 3: Fixed Max-Height Multi-Track Body */}
       <div
         style={{
           display: 'flex',
-          maxHeight: 165,
+          maxHeight: 175,
           overflowY: 'auto',
           borderRadius: 5,
           background: '#e5ebf2',
@@ -415,7 +724,7 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
             flexShrink: 0,
             paddingTop: 22,
             borderRight: '1px solid rgba(148,163,184,0.35)',
-            background: 'rgba(241, 245, 249, 0.92)',
+            background: 'rgba(241, 245, 249, 0.94)',
             display: 'flex',
             flexDirection: 'column',
             gap: 4,
@@ -490,7 +799,7 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
           }}
         >
           <div style={{ position: 'relative', width: trackWidth, display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {/* Precision Frame Ruler */}
+            {/* Precision Frame Ruler (also shows auto-new-subtrack hint when dragging segment upward!) */}
             <div
               onDoubleClick={() => setZoomFactor(1)}
               onPointerDown={(e) => {
@@ -501,12 +810,18 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                 const el = scrollRef.current;
                 if (el) {
                   const rect = el.getBoundingClientRect();
-                  const x = e.clientX - rect.left + el.scrollLeft - 4;
+                  const x = e.clientX - rect.left + el.scrollLeft - 6;
                   setHoverTime(Math.max(0, Math.min(safeDuration, x / pxPerSec)));
                 }
                 if (e.buttons === 1) seekFromClientX(e.clientX);
               }}
               onPointerLeave={() => setHoverTime(null)}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setFileDragOverTrackId(NEW_SUBTRACK_TARGET);
+              }}
+              onDragLeave={() => setFileDragOverTrackId(null)}
+              onDrop={(e) => handleTrackDrop(e, NEW_SUBTRACK_TARGET)}
               style={{
                 position: 'absolute',
                 top: -22,
@@ -515,7 +830,10 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                 height: 20,
                 cursor: 'ew-resize',
                 borderBottom: '1px solid rgba(100,116,139,0.28)',
-                background: 'rgba(255,255,255,0.48)',
+                background:
+                  segDrag?.hoverTrackId === NEW_SUBTRACK_TARGET || fileDragOverTrackId === NEW_SUBTRACK_TARGET
+                    ? 'rgba(223, 27, 47, 0.16)'
+                    : 'rgba(255,255,255,0.48)',
               }}
             >
               {ticks.map((tk, idx) => (
@@ -538,7 +856,28 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                   {tk.label}
                 </div>
               ))}
-              {hoverTime !== null && (
+
+              {(segDrag?.hoverTrackId === NEW_SUBTRACK_TARGET || fileDragOverTrackId === NEW_SUBTRACK_TARGET) && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: 1,
+                    transform: 'translateX(-50%)',
+                    padding: '1px 10px',
+                    borderRadius: 3,
+                    background: '#df1b2f',
+                    color: '#fff',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  + 松手自动新建副视频轨并放入此处
+                </div>
+              )}
+
+              {hoverTime !== null && segDrag?.hoverTrackId !== NEW_SUBTRACK_TARGET && (
                 <div
                   style={{
                     position: 'absolute',
@@ -560,123 +899,44 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
 
             {/* Render Each Track */}
             {tracks.map((tr) => {
+              const isDropHighlight =
+                segDrag?.hoverTrackId === tr.id || fileDragOverTrackId === tr.id;
+
               if (tr.kind === 'video' && tr.isMain) {
                 return (
-                  <Reorder.Group
+                  <div
                     key={tr.id}
-                    axis="x"
-                    values={mainSegments}
-                    onReorder={onReorderMainSegments}
-                    style={{ listStyle: 'none', display: 'flex', alignItems: 'center', width: trackWidth, height: 48, opacity: tr.visible ? 1 : 0.45 }}
+                    ref={(el) => {
+                      trackRowRefs.current[tr.id] = el;
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setFileDragOverTrackId(tr.id);
+                    }}
+                    onDragLeave={() => setFileDragOverTrackId(null)}
+                    onDrop={(e) => handleTrackDrop(e, tr.id)}
+                    style={{
+                      position: 'relative',
+                      display: 'flex',
+                      alignItems: 'center',
+                      width: trackWidth,
+                      height: 48,
+                      borderRadius: 4,
+                      background: mainSegments.length === 0 ? 'rgba(255,255,255,0.42)' : undefined,
+                      border: mainSegments.length === 0 ? '1px dashed rgba(148,163,184,0.35)' : undefined,
+                      outline: isDropHighlight ? '1.5px dashed #df1b2f' : undefined,
+                      opacity: tr.visible ? 1 : 0.45,
+                    }}
                   >
-                    {mainSegments.map((seg, segIdx) => {
-                      const dur = getSegmentTimelineDuration(seg);
-                      const segW = Math.max(38, (dur / safeDuration) * trackWidth - (segIdx < mainSegments.length - 1 ? 2 : 0));
-                      const isSel = seg.id === selectedSegId;
-                      return (
-                        <Reorder.Item
-                          key={seg.id}
-                          value={seg}
-                          onClick={() => onSelectVideoSeg(seg.id)}
-                          style={{
-                            position: 'relative',
-                            width: segW,
-                            marginRight: segIdx < mainSegments.length - 1 ? 2 : 0,
-                            height: 48,
-                            borderRadius: 4,
-                            background: '#161b22',
-                            border: isSel ? '2px solid #df1b2f' : '1px solid rgba(15,23,42,0.28)',
-                            color: '#fff',
-                            cursor: 'grab',
-                            overflow: 'hidden',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {/* Filmstrip */}
-                          {seg.thumbnails && seg.thumbnails.length > 0 && (
-                            <div style={{ position: 'absolute', inset: 0, display: 'flex' }}>
-                              {seg.thumbnails.slice(0, Math.max(2, Math.floor(segW / 44))).map((src, ti) => (
-                                <img key={ti} src={src} alt="" draggable={false} style={{ flex: 1, height: '100%', objectFit: 'cover', borderRight: '1px solid rgba(0,0,0,0.22)' }} />
-                              ))}
-                            </div>
-                          )}
-
-                          {/* Left Trim Handle */}
-                          <div
-                            onPointerDown={(e) => {
-                              e.stopPropagation();
-                              e.currentTarget.setPointerCapture(e.pointerId);
-                              const sx = e.clientX;
-                              const origIn = seg.sourceIn;
-                              const onMove = (ev: PointerEvent) => {
-                                const dt = ((ev.clientX - sx) / pxPerSec) * seg.playbackRate;
-                                const nextIn = Math.max(0, Math.min(seg.sourceOut - 0.25, origIn + dt));
-                                onTrimVideoSegment(seg.id, Number(nextIn.toFixed(3)), seg.sourceOut);
-                              };
-                              const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
-                              window.addEventListener('pointermove', onMove);
-                              window.addEventListener('pointerup', onUp);
-                            }}
-                            title="向右拖动裁剪片头"
-                            style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 6, background: 'rgba(255,255,255,0.45)', cursor: 'ew-resize', zIndex: 5 }}
-                          />
-
-                          {/* Right Trim Handle */}
-                          <div
-                            onPointerDown={(e) => {
-                              e.stopPropagation();
-                              e.currentTarget.setPointerCapture(e.pointerId);
-                              const sx = e.clientX;
-                              const origOut = seg.sourceOut;
-                              const onMove = (ev: PointerEvent) => {
-                                const dt = ((ev.clientX - sx) / pxPerSec) * seg.playbackRate;
-                                const nextOut = Math.min(seg.maxSourceDuration, Math.max(seg.sourceIn + 0.25, origOut + dt));
-                                onTrimVideoSegment(seg.id, seg.sourceIn, Number(nextOut.toFixed(3)));
-                              };
-                              const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
-                              window.addEventListener('pointermove', onMove);
-                              window.addEventListener('pointerup', onUp);
-                            }}
-                            title="向左拖动裁剪片尾"
-                            style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 6, background: 'rgba(255,255,255,0.45)', cursor: 'ew-resize', zIndex: 5 }}
-                          />
-
-                          {/* Keyframe Diamonds */}
-                          {seg.keyframes.map((kf) => (
-                            <button
-                              key={kf.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDeleteKeyframe(seg.id, kf.id);
-                              }}
-                              title={`关键帧 @ ${kf.timeOffset.toFixed(2)}s（点击删除）`}
-                              style={{
-                                position: 'absolute',
-                                left: Math.max(6, Math.min(segW - 10, (kf.timeOffset / dur) * segW)),
-                                bottom: 3,
-                                width: 8,
-                                height: 8,
-                                background: '#ffcf33',
-                                border: '1px solid #111',
-                                transform: 'rotate(45deg)',
-                                cursor: 'pointer',
-                                zIndex: 6,
-                              }}
-                            />
-                          ))}
-
-                          <div style={{ position: 'relative', zIndex: 2, padding: '2px 8px', background: 'linear-gradient(180deg, rgba(10,14,20,0.72), transparent)', display: 'flex', justifyContent: 'space-between', fontSize: 9.5 }}>
-                            <span style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              #{segIdx + 1} {seg.name} {seg.playbackRate !== 1 ? `(${seg.playbackRate}x)` : ''}
-                            </span>
-                            {seg.transitionIn.kind !== 'none' && (
-                              <span style={{ background: '#df1b2f', padding: '0 4px', borderRadius: 2 }}>{seg.transitionIn.kind}</span>
-                            )}
-                          </div>
-                        </Reorder.Item>
-                      );
-                    })}
-                  </Reorder.Group>
+                    {mainSegments.length === 0 && (
+                      <span style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#64748b', pointerEvents: 'none' }}>
+                        主视频轨 V1（可从左侧素材库、本地文件或副轨拖入）
+                      </span>
+                    )}
+                    {mainSegments.map((seg, segIdx) =>
+                      renderVideoSegmentCard(seg, segIdx, mainStartTimes.get(seg.id) ?? 0, true),
+                    )}
+                  </div>
                 );
               }
 
@@ -685,64 +945,31 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                 return (
                   <div
                     key={tr.id}
+                    ref={(el) => {
+                      trackRowRefs.current[tr.id] = el;
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setFileDragOverTrackId(tr.id);
+                    }}
+                    onDragLeave={() => setFileDragOverTrackId(null)}
+                    onDrop={(e) => handleTrackDrop(e, tr.id)}
                     style={{
                       position: 'relative',
                       width: trackWidth,
                       height: 48,
                       borderRadius: 4,
-                      background: 'rgba(255,255,255,0.42)',
-                      border: '1px dashed rgba(148,163,184,0.35)',
+                      background: isDropHighlight ? 'rgba(223, 27, 47, 0.12)' : 'rgba(255,255,255,0.48)',
+                      border: isDropHighlight ? '1.5px dashed #df1b2f' : '1px dashed rgba(148,163,184,0.35)',
                       opacity: tr.visible ? 1 : 0.4,
                     }}
                   >
                     {subSegs.length === 0 && (
-                      <span style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#64748b' }}>
-                        副视频轨（点左侧 + 号将当前画面叠加到此层）
+                      <span style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#64748b', pointerEvents: 'none' }}>
+                        副视频轨（直接拖入本地视频、左侧素材，或把主轨片段往上拖入此处）
                       </span>
                     )}
-                    {subSegs.map((seg) => {
-                      const dur = getSegmentTimelineDuration(seg);
-                      const segW = Math.max(42, (dur / safeDuration) * trackWidth);
-                      const left = Math.min(trackWidth - segW, seg.timelineStart * pxPerSec);
-                      const isSel = seg.id === selectedSegId;
-                      return (
-                        <div
-                          key={seg.id}
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            onSelectVideoSeg(seg.id);
-                            e.currentTarget.setPointerCapture(e.pointerId);
-                            const sx = e.clientX;
-                            const origStart = seg.timelineStart;
-                            const onMove = (ev: PointerEvent) => {
-                              const nextStart = Math.max(0, origStart + (ev.clientX - sx) / pxPerSec);
-                              onMoveOverlaySegment(seg.id, Number(nextStart.toFixed(2)));
-                            };
-                            const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
-                            window.addEventListener('pointermove', onMove);
-                            window.addEventListener('pointerup', onUp);
-                          }}
-                          style={{
-                            position: 'absolute',
-                            left,
-                            top: 2,
-                            width: segW,
-                            height: 44,
-                            borderRadius: 4,
-                            background: '#27303f',
-                            border: isSel ? '2px solid #df1b2f' : '1px solid rgba(255,255,255,0.55)',
-                            color: '#fff',
-                            cursor: 'ew-resize',
-                            overflow: 'hidden',
-                            padding: '2px 8px',
-                            fontSize: 10,
-                          }}
-                        >
-                          <div style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{seg.name}</div>
-                          <div style={{ fontSize: 9, opacity: 0.8 }}>{dur.toFixed(1)}s · {seg.playbackRate}x</div>
-                        </div>
-                      );
-                    })}
+                    {subSegs.map((seg, idx) => renderVideoSegmentCard(seg, idx, seg.timelineStart, false))}
                   </div>
                 );
               }
@@ -752,19 +979,25 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
               return (
                 <div
                   key={tr.id}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setFileDragOverTrackId(tr.id);
+                  }}
+                  onDragLeave={() => setFileDragOverTrackId(null)}
+                  onDrop={(e) => handleTrackDrop(e, tr.id)}
                   style={{
                     position: 'relative',
                     width: trackWidth,
                     height: 30,
                     borderRadius: 4,
-                    background: 'rgba(255,255,255,0.52)',
-                    border: '1px solid rgba(148,163,184,0.28)',
+                    background: isDropHighlight ? 'rgba(223, 27, 47, 0.12)' : 'rgba(255,255,255,0.54)',
+                    border: isDropHighlight ? '1.5px dashed #df1b2f' : '1px solid rgba(148,163,184,0.28)',
                     opacity: tr.muted ? 0.45 : 1,
                   }}
                 >
                   {trackAudios.length === 0 && (
-                    <span style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#64748b' }}>
-                      {tr.name}（点击「分离音频」拆出音轨）
+                    <span style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#64748b', pointerEvents: 'none' }}>
+                      {tr.name}（可直接拖入 MP3 / WAV / AAC 音乐文件或视频分离音频）
                     </span>
                   )}
                   {trackAudios.map((aud) => {
@@ -786,7 +1019,10 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                           const onMove = (ev: PointerEvent) => {
                             onMoveAudioSegment(aud.id, Math.max(0, Number((origStart + (ev.clientX - sx) / pxPerSec).toFixed(2))));
                           };
-                          const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                          const onUp = () => {
+                            window.removeEventListener('pointermove', onMove);
+                            window.removeEventListener('pointerup', onUp);
+                          };
                           window.addEventListener('pointermove', onMove);
                           window.addEventListener('pointerup', onUp);
                         }}
@@ -808,7 +1044,6 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                           overflow: 'hidden',
                         }}
                       >
-                        {/* Fade In / Out Envelope SVG */}
                         {(fadeInPct > 0 || fadeOutPct > 0) && (
                           <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
                             <polygon
@@ -817,7 +1052,6 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                             />
                           </svg>
                         )}
-                        {/* Left/Right Trim */}
                         <div
                           onPointerDown={(e) => {
                             e.stopPropagation();
@@ -830,7 +1064,10 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                               const nextIn = Math.max(0, Math.min(aud.sourceOut - 0.25, origIn + dt));
                               onTrimAudioSegment(aud.id, Number(nextIn.toFixed(3)), aud.sourceOut, Math.max(0, origStart + (nextIn - origIn)));
                             };
-                            const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                            const onUp = () => {
+                              window.removeEventListener('pointermove', onMove);
+                              window.removeEventListener('pointerup', onUp);
+                            };
                             window.addEventListener('pointermove', onMove);
                             window.addEventListener('pointerup', onUp);
                           }}
@@ -847,13 +1084,15 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                               const nextOut = Math.min(aud.maxSourceDuration, Math.max(aud.sourceIn + 0.25, origOut + dt));
                               onTrimAudioSegment(aud.id, aud.sourceIn, Number(nextOut.toFixed(3)), aud.timelineStart);
                             };
-                            const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                            const onUp = () => {
+                              window.removeEventListener('pointermove', onMove);
+                              window.removeEventListener('pointerup', onUp);
+                            };
                             window.addEventListener('pointermove', onMove);
                             window.addEventListener('pointerup', onUp);
                           }}
                           style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 5, background: 'rgba(255,255,255,0.4)', cursor: 'ew-resize' }}
                         />
-
                         <span style={{ position: 'relative', zIndex: 2, fontSize: 10, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           ♪ {aud.name} ({Math.round(aud.volume * 100)}%)
                         </span>

@@ -6,7 +6,7 @@ import { CinemaViewport } from './components/CinemaViewport';
 import { RightTelemetryStack } from './components/RightTelemetryStack';
 import { BottomCommandDock } from './components/BottomCommandDock';
 import { NodeGraphDock } from './components/NodeGraphDock';
-import { TimelineTrack } from './components/TimelineTrack';
+import { NEW_SUBTRACK_TARGET, TimelineTrack } from './components/TimelineTrack';
 import { ExportModal, type ImageExportOptions, type VideoExportOptions } from './components/ExportModal';
 import { extractVideoThumbnails } from './utils/videoFrames';
 import { parseLutFile, type ParsedCubeLut } from './utils/cubeLutParser';
@@ -61,18 +61,18 @@ function createDefaultTracks(): TimelineTrackMeta[] {
   ];
 }
 
-function makeInitialVideoSegment(clip: ClipItem, trackId = 'vtrack-1'): VideoSegment {
+function makeInitialVideoSegment(clip: ClipItem, trackId = 'vtrack-1', timelineStart = 0, thumbs?: string[]): VideoSegment {
   const initialNodes = clip.defaultNodes ? structuredClone(clip.defaultNodes) : createDefaultNodes();
   const initialOuts = clip.defaultOutputInputs ?? [initialNodes[initialNodes.length - 1]?.id ?? SOURCE_PORT_ID];
   const dur = Math.max(0.5, clip.durationSec);
   return {
-    id: `vseg-${Date.now()}`,
+    id: `vseg-${Date.now()}-${Math.floor(Math.random() * 999)}`,
     trackId,
     clipId: clip.id,
     name: clip.name,
     srcUrl: clip.srcUrl,
     isVideo: clip.isVideo,
-    timelineStart: 0,
+    timelineStart,
     maxSourceDuration: dur,
     sourceIn: 0,
     sourceOut: dur,
@@ -86,7 +86,7 @@ function makeInitialVideoSegment(clip: ClipItem, trackId = 'vtrack-1'): VideoSeg
     keyframes: [],
     palette: clip.palette,
     waveform: [0.4, 0.7, 0.5, 0.85, 0.6, 0.45, 0.75, 0.9, 0.55, 0.4, 0.65, 0.8, 0.5, 0.7, 0.6, 0.4, 0.75, 0.5],
-    thumbnails: clip.srcUrl && !clip.isVideo ? [clip.srcUrl] : undefined,
+    thumbnails: thumbs ?? (clip.srcUrl && !clip.isVideo ? [clip.srcUrl] : undefined),
     nodes: initialNodes,
     outputInputIds: initialOuts,
   };
@@ -144,16 +144,67 @@ export const App: React.FC = () => {
   const [lutImportError, setLutImportError] = useState<string | null>(null);
   const [eyedropperMode, setEyedropperMode] = useState<EyedropperMode>(null);
 
-  const [mediaEl, setMediaEl] = useState<HTMLVideoElement | HTMLImageElement | null>(null);
   const [playheadTime, setPlayheadTime] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [poolTick, setPoolTick] = useState<number>(0); // Triggers re-evaluation when a pooled video finishes decoding
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewportCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<GpuGradingRenderer | null>(null);
-  const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const videoPoolContainerRef = useRef<HTMLDivElement | null>(null);
+  const mediaPoolRef = useRef<Map<string, HTMLVideoElement | HTMLImageElement>>(new Map());
+  const thumbCacheRef = useRef<Map<string, string[]>>(new Map());
   const detachedAudioElRef = useRef<HTMLAudioElement | null>(null);
   const clipWorkspacesRef = useRef<Record<string, ClipWorkspaceState>>({});
+
+  // Register a video or image into the DOM-mounted media pool so V1, V2, V3 can play distinct files cleanly
+  const ensureMediaLoaded = useCallback((url: string, isVid: boolean, onReady?: (el: HTMLVideoElement | HTMLImageElement, dur: number, w: number, h: number) => void) => {
+    const existing = mediaPoolRef.current.get(url);
+    if (existing) {
+      if (existing instanceof HTMLVideoElement && existing.readyState >= 2) {
+        onReady?.(existing, existing.duration || 10, existing.videoWidth || 1920, existing.videoHeight || 1080);
+        return;
+      }
+      if (existing instanceof HTMLImageElement && existing.complete) {
+        onReady?.(existing, 5, existing.naturalWidth || 1280, existing.naturalHeight || 720);
+        return;
+      }
+    }
+
+    if (isVid) {
+      const video = document.createElement('video');
+      video.src = url;
+      video.preload = 'auto';
+      video.playsInline = true;
+      video.muted = true;
+      video.style.cssText = 'width:2px;height:2px;opacity:0.001;pointer-events:none;';
+      videoPoolContainerRef.current?.appendChild(video);
+      mediaPoolRef.current.set(url, video);
+
+      let fired = false;
+      const done = () => {
+        if (fired) return;
+        fired = true;
+        setPoolTick((t) => t + 1);
+        onReady?.(video, Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10, video.videoWidth || 1920, video.videoHeight || 1080);
+      };
+      video.onloadedmetadata = () => {
+        if (video.currentTime === 0) video.currentTime = 0.001;
+        if (video.readyState >= 2) done();
+      };
+      video.onloadeddata = done;
+      video.oncanplay = done;
+      video.load();
+    } else {
+      const img = new Image();
+      img.src = url;
+      mediaPoolRef.current.set(url, img);
+      img.onload = () => {
+        setPoolTick((t) => t + 1);
+        onReady?.(img, 5, img.naturalWidth || 1280, img.naturalHeight || 720);
+      };
+    }
+  }, []);
 
   const saveActiveClipWorkspace = useCallback(() => {
     if (!activeClip) return;
@@ -260,13 +311,12 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleRedo, handleUndo, videoSegments.length]);
 
-  // Multi-Track Compositing: check visible overlay tracks (topmost first), then Main Video Track V1
   const activeVisualState = useMemo(() => {
     const videoTracks = tracks.filter((t) => t.kind === 'video');
     const mainTrack = videoTracks.find((t) => t.isMain);
 
-    // 1. Check overlay video tracks from bottom-most/topmost visible priority
-    for (let i = videoTracks.length - 1; i >= 0; i--) {
+    // Topmost visible overlay track wins at playheadTime
+    for (let i = 0; i < videoTracks.length; i++) {
       const tr = videoTracks[i];
       if (tr.isMain || !tr.visible) continue;
       for (const seg of videoSegments) {
@@ -278,7 +328,6 @@ export const App: React.FC = () => {
       }
     }
 
-    // 2. Fallback to Main Video Track V1
     if (mainTrack) {
       let acc = 0;
       for (const seg of videoSegments) {
@@ -293,9 +342,22 @@ export const App: React.FC = () => {
 
     const first = videoSegments[0];
     return first
-      ? { seg: first, track: mainTrack, localTime: 0, segDur: getSegmentTimelineDuration(first) }
+      ? {
+          seg: first,
+          track: tracks.find((t) => t.id === first.trackId) ?? mainTrack,
+          localTime: 0,
+          segDur: getSegmentTimelineDuration(first),
+        }
       : null;
   }, [playheadTime, tracks, videoSegments]);
+
+  // Resolve the live mediaElement (HTMLVideoElement or HTMLImageElement) for the active segment's srcUrl!
+  const mediaEl = useMemo(() => {
+    void poolTick;
+    const url = activeVisualState?.seg?.srcUrl ?? activeClip?.srcUrl;
+    if (!url) return null;
+    return mediaPoolRef.current.get(url) ?? null;
+  }, [activeClip?.srcUrl, activeVisualState?.seg?.srcUrl, poolTick]);
 
   const activeEditingSegment = useMemo(() => {
     if (isPlaying && activeVisualState?.seg) return activeVisualState.seg;
@@ -310,14 +372,12 @@ export const App: React.FC = () => {
     [nodes, selectedNodeId],
   );
 
-  // Build GPU scene with keyframe interpolation + transition + track visibility!
   const scene: GradeSceneState = useMemo(() => {
     const renderSeg = activeVisualState?.seg ?? activeEditingSegment;
     const localTime = activeVisualState?.localTime ?? 0;
     const baseNodes = renderSeg?.nodes ?? fallbackNodes;
     const baseOuts = renderSeg?.outputInputIds ?? [fallbackNodes[0]?.id ?? SOURCE_PORT_ID];
 
-    // Apply keyframe interpolation onto the primary/selected node
     const kfValues = renderSeg ? interpolateKeyframes(renderSeg.keyframes, localTime) : null;
     const animatedNodes = kfValues
       ? baseNodes.map((n, idx) =>
@@ -327,11 +387,10 @@ export const App: React.FC = () => {
         )
       : baseNodes;
 
-    // Transition overlay & track visibility
     let trType = 0;
     let trProg = 1;
     if (activeVisualState?.track && !activeVisualState.track.visible) {
-      trType = 2; // Track hidden -> Dip to black
+      trType = 2;
       trProg = 0;
     } else if (renderSeg && renderSeg.transitionIn.kind !== 'none' && localTime < renderSeg.transitionIn.durationSec) {
       trType = TRANSITION_CODE[renderSeg.transitionIn.kind];
@@ -385,7 +444,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!isPlaying) {
-      if (mediaEl instanceof HTMLVideoElement && !mediaEl.paused) mediaEl.pause();
+      mediaPoolRef.current.forEach((el) => {
+        if (el instanceof HTMLVideoElement && !el.paused) el.pause();
+      });
       if (detachedAudioElRef.current && !detachedAudioElRef.current.paused) detachedAudioElRef.current.pause();
       return;
     }
@@ -403,10 +464,16 @@ export const App: React.FC = () => {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, mediaEl, totalDuration]);
+  }, [isPlaying, totalDuration]);
 
-  // Sync <video> element time, speed, mute & fade-in/out audio envelope
+  // Sync active pooled <video> element + pause inactive ones
   useEffect(() => {
+    mediaPoolRef.current.forEach((el) => {
+      if (el instanceof HTMLVideoElement && el !== mediaEl && !el.paused) {
+        el.pause();
+      }
+    });
+
     if (!(mediaEl instanceof HTMLVideoElement) || !activeVisualState) return;
     const { seg, track, localTime, segDur } = activeVisualState;
     const speed = Math.max(0.25, seg.playbackRate || 1);
@@ -426,7 +493,6 @@ export const App: React.FC = () => {
     }
   }, [activeVisualState, isPlaying, mediaEl]);
 
-  // Sync detached audio segments with track mute & fade envelope
   useEffect(() => {
     const activeAudio = audioSegments.find((a) => {
       const dur = (a.sourceOut - a.sourceIn) / Math.max(0.25, a.playbackRate);
@@ -551,8 +617,12 @@ export const App: React.FC = () => {
         setPlayheadTime(saved.playheadTime);
         setUndoStack(structuredClone(saved.undoStack));
         setRedoStack(structuredClone(saved.redoStack));
+        saved.videoSegments.forEach((s) => {
+          if (s.srcUrl) ensureMediaLoaded(s.srcUrl, s.isVideo);
+        });
       } else {
-        const seg = makeInitialVideoSegment(clip);
+        const cachedThumbs = clip.srcUrl ? thumbCacheRef.current.get(clip.srcUrl) : undefined;
+        const seg = makeInitialVideoSegment(clip, 'vtrack-1', 0, cachedThumbs);
         setTracks(createDefaultTracks());
         setVideoSegments([seg]);
         setSelectedSegId(seg.id);
@@ -562,131 +632,233 @@ export const App: React.FC = () => {
         setPlayheadTime(0);
         setUndoStack([]);
         setRedoStack([]);
-      }
-
-      if (clip.isVideo && clip.srcUrl && hiddenVideoRef.current) {
-        const video = hiddenVideoRef.current;
-        video.onloadedmetadata = null;
-        video.onloadeddata = null;
-        video.oncanplay = null;
-        video.src = clip.srcUrl;
-        video.preload = 'auto';
-        video.load();
-        const showVid = () => setMediaEl(video);
-        video.onloadedmetadata = () => {
-          if (video.currentTime === 0) video.currentTime = 0.001;
-          if (video.readyState >= 2) showVid();
-        };
-        video.onloadeddata = showVid;
-        video.oncanplay = showVid;
-      } else if (clip.srcUrl) {
-        const img = new Image();
-        img.src = clip.srcUrl;
-        img.onload = () => setMediaEl(img);
+        if (clip.srcUrl) ensureMediaLoaded(clip.srcUrl, clip.isVideo);
       }
     },
-    [activeClip?.id, saveActiveClipWorkspace],
+    [activeClip?.id, ensureMediaLoaded, saveActiveClipWorkspace],
   );
+
+  const populateSegmentThumbnails = useCallback((url: string, dur: number) => {
+    void extractVideoThumbnails(url, dur, 18).then((thumbs) => {
+      if (thumbs.length === 0) return;
+      thumbCacheRef.current.set(url, thumbs);
+      setVideoSegments((prev) =>
+        prev.map((s) => (s.srcUrl === url ? { ...s, thumbnails: thumbs } : s)),
+      );
+      Object.values(clipWorkspacesRef.current).forEach((ws) => {
+        ws.videoSegments = ws.videoSegments.map((s) =>
+          s.srcUrl === url ? { ...s, thumbnails: thumbs } : s,
+        );
+      });
+    });
+  }, []);
 
   const loadLocalFile = (file: File) => {
     const url = URL.createObjectURL(file);
-    const isVid = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v|mkv)$/i.test(file.name);
+    const isAudio = file.type.startsWith('audio/') || /\.(mp3|wav|aac|ogg|flac|m4a)$/i.test(file.name);
+    const isVid = !isAudio && (file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v|mkv)$/i.test(file.name));
 
-    if (isVid && hiddenVideoRef.current) {
-      const video = hiddenVideoRef.current;
-      video.onloadedmetadata = null;
-      video.onloadeddata = null;
-      video.oncanplay = null;
-      video.src = url;
-      video.preload = 'auto';
-      video.muted = true;
-      video.load();
-
-      let initialized = false;
-      const finalizeVideo = () => {
-        if (initialized) return;
-        initialized = true;
-        saveActiveClipWorkspace();
-
-        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10;
-        const imported: ClipItem = {
-          id: `local-${Date.now()}`,
+    if (isAudio) {
+      const aud = new Audio(url);
+      aud.onloadedmetadata = () => {
+        const dur = Number.isFinite(aud.duration) && aud.duration > 0 ? aud.duration : 10;
+        const firstAudioTrack = tracks.find((t) => t.kind === 'audio')?.id ?? 'atrack-1';
+        const seg: AudioSegment = {
+          id: `aud-${Date.now()}`,
+          trackId: firstAudioTrack,
           name: file.name,
-          subtitle: 'Local Video',
-          codec: `${video.videoWidth || 1920}×${video.videoHeight || 1080}`,
-          fps: '24 fps',
-          durationSec: dur,
-          isVideo: true,
           srcUrl: url,
-          palette: ['#1d2126', '#6e7782', '#e4e8ee'],
+          timelineStart: Number(playheadTime.toFixed(2)),
+          maxSourceDuration: dur,
+          sourceIn: 0,
+          sourceOut: dur,
+          playbackRate: 1,
+          muted: false,
+          volume: 1,
+          fadeInSec: 0,
+          fadeOutSec: 0,
+          waveform: [0.45, 0.75, 0.55, 0.9, 0.65, 0.5, 0.8, 0.85, 0.6, 0.45, 0.7, 0.8, 0.55, 0.75, 0.65, 0.45],
         };
-        const seg = makeInitialVideoSegment(imported);
-        setClips((prev) => [imported, ...prev]);
-        setActiveClip(imported);
-        setTracks(createDefaultTracks());
-        setVideoSegments([seg]);
-        setSelectedSegId(seg.id);
-        setSelectedAudioId(null);
-        setSelectedNodeId(seg.nodes[0]?.id ?? '');
-        setAudioSegments([]);
-        setUndoStack([]);
-        setRedoStack([]);
-        setPlayheadTime(0);
-        setIsPlaying(false);
-        setMediaEl(video);
-
-        void extractVideoThumbnails(url, dur, 18).then((thumbs) => {
-          if (thumbs.length > 0) {
-            setVideoSegments((prev) =>
-              prev.map((s) => (s.clipId === imported.id ? { ...s, thumbnails: thumbs } : s)),
-            );
-            const cached = clipWorkspacesRef.current[imported.id];
-            if (cached) {
-              cached.videoSegments = cached.videoSegments.map((s) =>
-                s.clipId === imported.id ? { ...s, thumbnails: thumbs } : s,
-              );
-            }
-          }
-        });
+        pushHistory();
+        setAudioSegments((prev) => [...prev, seg]);
+        setSelectedAudioId(seg.id);
+        setTimelineOpen(true);
       };
+      return;
+    }
 
-      video.onloadedmetadata = () => {
-        if (video.currentTime === 0) video.currentTime = 0.001;
-        if (video.readyState >= 2) finalizeVideo();
+    ensureMediaLoaded(url, isVid, (_el, dur, w, h) => {
+      saveActiveClipWorkspace();
+      const imported: ClipItem = {
+        id: `local-${Date.now()}`,
+        name: file.name,
+        subtitle: isVid ? 'Local Video' : 'Still Image',
+        codec: `${w}×${h}`,
+        fps: isVid ? '24 fps' : 'STILL',
+        durationSec: dur,
+        isVideo: isVid,
+        srcUrl: url,
+        palette: ['#1d2126', '#6e7782', '#e4e8ee'],
       };
-      video.onloadeddata = finalizeVideo;
-      video.oncanplay = finalizeVideo;
+      const seg = makeInitialVideoSegment(imported);
+      setClips((prev) => [imported, ...prev]);
+      setActiveClip(imported);
+      setTracks(createDefaultTracks());
+      setVideoSegments([seg]);
+      setSelectedSegId(seg.id);
+      setSelectedAudioId(null);
+      setSelectedNodeId(seg.nodes[0]?.id ?? '');
+      setAudioSegments([]);
+      setUndoStack([]);
+      setRedoStack([]);
+      setPlayheadTime(0);
+      setIsPlaying(false);
+
+      if (isVid) populateSegmentThumbnails(url, dur);
+    });
+  };
+
+  // --- Direct File / Media-Rail Clip Drop onto ANY Track ---
+  const handleDropExternalFileToTrack = (file: File, targetTrackId: string, atTime: number) => {
+    const url = URL.createObjectURL(file);
+    const isAudio = file.type.startsWith('audio/') || /\.(mp3|wav|aac|ogg|flac|m4a)$/i.test(file.name);
+    const isVid = !isAudio && (file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v|mkv)$/i.test(file.name));
+
+    const targetTrack = tracks.find((t) => t.id === targetTrackId);
+    if (isAudio || targetTrack?.kind === 'audio') {
+      const aud = new Audio(url);
+      aud.onloadedmetadata = () => {
+        pushHistory();
+        const dur = Number.isFinite(aud.duration) && aud.duration > 0 ? aud.duration : 10;
+        const resolvedAudioTrackId =
+          targetTrack?.kind === 'audio' ? targetTrack.id : tracks.find((t) => t.kind === 'audio')?.id ?? 'atrack-1';
+        const seg: AudioSegment = {
+          id: `aud-${Date.now()}`,
+          trackId: resolvedAudioTrackId,
+          name: file.name,
+          srcUrl: url,
+          timelineStart: atTime,
+          maxSourceDuration: dur,
+          sourceIn: 0,
+          sourceOut: dur,
+          playbackRate: 1,
+          muted: false,
+          volume: 1,
+          fadeInSec: 0,
+          fadeOutSec: 0,
+          waveform: [0.45, 0.75, 0.55, 0.9, 0.65, 0.5, 0.8, 0.85, 0.6, 0.45, 0.7, 0.8, 0.55, 0.75, 0.65, 0.45],
+        };
+        setAudioSegments((prev) => [...prev, seg]);
+        setSelectedAudioId(seg.id);
+      };
+      return;
+    }
+
+    ensureMediaLoaded(url, isVid, (_el, dur, w, h) => {
+      pushHistory();
+      const imported: ClipItem = {
+        id: `local-${Date.now()}`,
+        name: file.name,
+        subtitle: isVid ? 'Local Video' : 'Still Image',
+        codec: `${w}×${h}`,
+        fps: isVid ? '24 fps' : 'STILL',
+        durationSec: dur,
+        isVideo: isVid,
+        srcUrl: url,
+        palette: ['#1d2126', '#6e7782', '#e4e8ee'],
+      };
+      setClips((prev) => [imported, ...prev]);
+
+      let destTrackId = targetTrackId;
+      if (targetTrackId === NEW_SUBTRACK_TARGET) {
+        const count = tracks.filter((t) => t.kind === 'video').length + 1;
+        const newTrack: TimelineTrackMeta = {
+          id: `vtrack-${Date.now()}`,
+          name: `副视频 V${count}`,
+          kind: 'video',
+          visible: true,
+          muted: false,
+        };
+        destTrackId = newTrack.id;
+        setTracks((prev) => [newTrack, ...prev]);
+      }
+
+      const seg = makeInitialVideoSegment(imported, destTrackId, atTime);
+      setVideoSegments((prev) => [...prev, seg]);
+      setSelectedSegId(seg.id);
+      setSelectedNodeId(seg.nodes[0]?.id ?? '');
+      if (!activeClip) setActiveClip(imported);
+      if (isVid) populateSegmentThumbnails(url, dur);
+    });
+  };
+
+  const handleDropClipIdToTrack = (clipId: string, targetTrackId: string, atTime: number) => {
+    const clip = clips.find((c) => c.id === clipId);
+    if (!clip) return;
+    pushHistory();
+
+    let destTrackId = targetTrackId;
+    if (targetTrackId === NEW_SUBTRACK_TARGET) {
+      const count = tracks.filter((t) => t.kind === 'video').length + 1;
+      const newTrack: TimelineTrackMeta = {
+        id: `vtrack-${Date.now()}`,
+        name: `副视频 V${count}`,
+        kind: 'video',
+        visible: true,
+        muted: false,
+      };
+      destTrackId = newTrack.id;
+      setTracks((prev) => [newTrack, ...prev]);
+    }
+
+    if (clip.srcUrl) ensureMediaLoaded(clip.srcUrl, clip.isVideo);
+    const cachedThumbs = clip.srcUrl ? thumbCacheRef.current.get(clip.srcUrl) : undefined;
+    const seg = makeInitialVideoSegment(clip, destTrackId, atTime, cachedThumbs);
+    setVideoSegments((prev) => [...prev, seg]);
+    setSelectedSegId(seg.id);
+    setSelectedNodeId(seg.nodes[0]?.id ?? '');
+  };
+
+  // --- 2D Vertical + Horizontal Segment Move (Auto-creates Overlay Track when dragged upward!) ---
+  const handleMoveVideoSegment = (
+    segId: string,
+    targetTrackId: string,
+    targetStartTime: number,
+    insertIndexInMain?: number,
+  ) => {
+    const moving = videoSegments.find((s) => s.id === segId);
+    if (!moving) return;
+    pushHistory();
+
+    let resolvedTrackId = targetTrackId;
+    if (targetTrackId === NEW_SUBTRACK_TARGET) {
+      const count = tracks.filter((t) => t.kind === 'video').length + 1;
+      const newTrack: TimelineTrackMeta = {
+        id: `vtrack-${Date.now()}`,
+        name: `副视频 V${count}`,
+        kind: 'video',
+        visible: true,
+        muted: false,
+      };
+      resolvedTrackId = newTrack.id;
+      setTracks((prev) => [newTrack, ...prev]);
+    }
+
+    const mainId = tracks.find((t) => t.kind === 'video' && t.isMain)?.id;
+
+    if (resolvedTrackId === mainId && insertIndexInMain !== undefined) {
+      const mainWithout = videoSegments.filter((s) => s.trackId === mainId && s.id !== segId);
+      const others = videoSegments.filter((s) => s.trackId !== mainId && s.id !== segId);
+      const clampedIdx = Math.max(0, Math.min(mainWithout.length, insertIndexInMain));
+      const updatedMoving: VideoSegment = { ...moving, trackId: mainId };
+      mainWithout.splice(clampedIdx, 0, updatedMoving);
+      setVideoSegments([...mainWithout, ...others]);
     } else {
-      const img = new Image();
-      img.src = url;
-      img.onload = () => {
-        saveActiveClipWorkspace();
-        const imported: ClipItem = {
-          id: `local-${Date.now()}`,
-          name: file.name,
-          subtitle: 'Still Image',
-          codec: `${img.naturalWidth}×${img.naturalHeight}`,
-          fps: 'STILL',
-          durationSec: 5,
-          isVideo: false,
-          srcUrl: url,
-          palette: ['#1d2126', '#6e7782', '#e4e8ee'],
-        };
-        const seg = makeInitialVideoSegment(imported);
-        setClips((prev) => [imported, ...prev]);
-        setActiveClip(imported);
-        setMediaEl(img);
-        setTracks(createDefaultTracks());
-        setVideoSegments([seg]);
-        setSelectedSegId(seg.id);
-        setSelectedAudioId(null);
-        setSelectedNodeId(seg.nodes[0]?.id ?? '');
-        setAudioSegments([]);
-        setUndoStack([]);
-        setRedoStack([]);
-        setPlayheadTime(0);
-        setIsPlaying(false);
-      };
+      setVideoSegments((prev) =>
+        prev.map((s) =>
+          s.id === segId ? { ...s, trackId: resolvedTrackId, timelineStart: targetStartTime } : s,
+        ),
+      );
     }
   };
 
@@ -794,7 +966,6 @@ export const App: React.FC = () => {
     });
   };
 
-  // --- Multi-Track Editing Handlers ---
   const handleAddTrack = (kind: 'video' | 'audio') => {
     pushHistory();
     const count = tracks.filter((t) => t.kind === kind).length + 1;
@@ -1130,17 +1301,16 @@ export const App: React.FC = () => {
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <video
-        ref={hiddenVideoRef}
-        playsInline
-        preload="auto"
-        style={{ position: 'fixed', width: 2, height: 2, opacity: 0.001, pointerEvents: 'none', left: -10, top: -10 }}
+      {/* Hidden DOM container hosting decoded video elements for all tracks */}
+      <div
+        ref={videoPoolContainerRef}
+        style={{ position: 'fixed', left: -20, top: -20, width: 4, height: 4, overflow: 'hidden', pointerEvents: 'none', opacity: 0.001 }}
       />
 
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/*,image/*"
+        accept="video/*,audio/*,image/*"
         style={{ display: 'none' }}
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -1292,16 +1462,7 @@ export const App: React.FC = () => {
                 onDetachAudio={handleDetachAudio}
                 onToggleMuteSelected={handleToggleMuteSelected}
                 onDeleteSelected={handleDeleteSelected}
-                onReorderMainSegments={(nextMain) => {
-                  pushHistory();
-                  const mainId = tracks.find((t) => t.kind === 'video' && t.isMain)?.id;
-                  const others = videoSegments.filter((s) => s.trackId !== mainId);
-                  setVideoSegments([...nextMain, ...others]);
-                }}
-                onMoveOverlaySegment={(id, nextStart) => {
-                  pushHistory(700);
-                  setVideoSegments((prev) => prev.map((s) => (s.id === id ? { ...s, timelineStart: nextStart } : s)));
-                }}
+                onMoveVideoSegment={handleMoveVideoSegment}
                 onTrimVideoSegment={(id, nextIn, nextOut, nextStart) => {
                   pushHistory(700);
                   setVideoSegments((prev) =>
@@ -1316,9 +1477,13 @@ export const App: React.FC = () => {
                   pushHistory(400);
                   setVideoSegments((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
                 }}
-                onMoveAudioSegment={(id, nextStart) => {
+                onMoveAudioSegment={(id, nextStart, targetTrackId) => {
                   pushHistory(700);
-                  setAudioSegments((prev) => prev.map((a) => (a.id === id ? { ...a, timelineStart: nextStart } : a)));
+                  setAudioSegments((prev) =>
+                    prev.map((a) =>
+                      a.id === id ? { ...a, timelineStart: nextStart, trackId: targetTrackId ?? a.trackId } : a,
+                    ),
+                  );
                 }}
                 onTrimAudioSegment={(id, nextIn, nextOut, nextStart) => {
                   pushHistory(700);
@@ -1333,6 +1498,8 @@ export const App: React.FC = () => {
                   setAudioSegments((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
                 }}
                 onDuplicateToSubTrack={handleDuplicateToSubTrack}
+                onDropExternalFileToTrack={handleDropExternalFileToTrack}
+                onDropClipIdToTrack={handleDropClipIdToTrack}
                 onToggleKeyframe={handleToggleKeyframe}
                 onDeleteKeyframe={(segId, kfId) => {
                   pushHistory();

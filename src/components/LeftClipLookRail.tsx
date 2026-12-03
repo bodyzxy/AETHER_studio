@@ -189,12 +189,21 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
         {clips.map((clip, idx) => {
           const isActive = clip.id === activeClipId;
           return (
-            <motion.button
+            <div
               key={clip.id}
-              whileHover={{ scale: 1.03 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={() => onSelectClip(clip)}
-              style={{
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('application/x-aether-clip', clip.id);
+                e.dataTransfer.effectAllowed = 'copy';
+              }}
+              style={{ width: '100%' }}
+            >
+              <motion.button
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => onSelectClip(clip)}
+                title="点击切换素材 · 或直接拖入右侧副视频轨/音频轨"
+                style={{
                 position: 'relative',
                 width: '100%',
                 aspectRatio: '16 / 10',
@@ -243,7 +252,8 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
               >
                 0{idx + 1}
               </span>
-            </motion.button>
+              </motion.button>
+            </div>
           );
         })}
       </div>
