@@ -8,6 +8,7 @@ import { BottomCommandDock } from './components/BottomCommandDock';
 import { NodeGraphDock } from './components/NodeGraphDock';
 import { TimelineTrack } from './components/TimelineTrack';
 import { SAMPLE_CLIPS } from './data/sampleClips';
+import { extractVideoThumbnails } from './utils/videoFrames';
 import {
   MAX_GPU_NODES,
   OUTPUT_PORT_ID,
@@ -27,7 +28,16 @@ import {
 import type { ActiveBackend, ScopeTelemetry } from './engine/webgpuPipeline';
 import { syncGradeToRust } from './engine/tauriBridge';
 
+interface HistorySnapshot {
+  videoSegments: VideoSegment[];
+  audioSegments: AudioSegment[];
+  selectedSegId: string | null;
+  selectedAudioId: string | null;
+}
+
 function makeInitialVideoSegment(clip: ClipItem): VideoSegment {
+  const initialNodes = clip.defaultNodes ? structuredClone(clip.defaultNodes) : createDefaultNodes();
+  const initialOuts = clip.defaultOutputInputs ?? [initialNodes[initialNodes.length - 1]?.id ?? SOURCE_PORT_ID];
   return {
     id: `vseg-${Date.now()}`,
     clipId: clip.id,
@@ -41,6 +51,9 @@ function makeInitialVideoSegment(clip: ClipItem): VideoSegment {
     volume: 1,
     palette: clip.palette,
     waveform: [0.4, 0.7, 0.5, 0.85, 0.6, 0.45, 0.75, 0.9, 0.55, 0.4, 0.65, 0.8, 0.5, 0.7, 0.6, 0.4, 0.75, 0.5],
+    thumbnails: clip.srcUrl && !clip.isVideo ? [clip.srcUrl] : undefined,
+    nodes: initialNodes,
+    outputInputIds: initialOuts,
   };
 }
 
@@ -48,10 +61,18 @@ export const App: React.FC = () => {
   const [clips, setClips] = useState<ClipItem[]>(SAMPLE_CLIPS);
   const [activeClip, setActiveClip] = useState<ClipItem>(SAMPLE_CLIPS[0]);
 
-  // DAG Node Graph State
-  const [nodes, setNodes] = useState<GradeNode[]>(createDefaultNodes);
-  const [outputInputIds, setOutputInputIds] = useState<string[]>(['node-3']);
-  const [selectedNodeId, setSelectedNodeId] = useState<string>('node-1');
+  // Initial segment state (each segment carries its own independent color grading graph!)
+  const [initialSeg] = useState<VideoSegment>(() => makeInitialVideoSegment(SAMPLE_CLIPS[0]));
+  const [videoSegments, setVideoSegments] = useState<VideoSegment[]>([initialSeg]);
+  const [audioSegments, setAudioSegments] = useState<AudioSegment[]>([]);
+  const [selectedSegId, setSelectedSegId] = useState<string | null>(initialSeg.id);
+  const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(initialSeg.nodes[0]?.id ?? 'node-1');
+
+  // Undo / Redo History Stacks
+  const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
+  const lastDragCommitRef = useRef<number>(0);
 
   // Viewport & Dock State
   const [splitEnabled, setSplitEnabled] = useState<boolean>(false);
@@ -62,12 +83,8 @@ export const App: React.FC = () => {
   const [backend, setBackend] = useState<ActiveBackend>('WebGPU');
   const [scopes, setScopes] = useState<ScopeTelemetry | null>(null);
 
-  // Media & Timeline Editing State
+  // Media Playback State
   const [mediaEl, setMediaEl] = useState<HTMLVideoElement | HTMLImageElement | null>(null);
-  const [videoSegments, setVideoSegments] = useState<VideoSegment[]>(() => [makeInitialVideoSegment(SAMPLE_CLIPS[0])]);
-  const [audioSegments, setAudioSegments] = useState<AudioSegment[]>([]);
-  const [selectedSegId, setSelectedSegId] = useState<string | null>(null);
-  const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
   const [playheadTime, setPlayheadTime] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
 
@@ -75,25 +92,126 @@ export const App: React.FC = () => {
   const viewportCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const detachedAudioElRef = useRef<HTMLAudioElement | null>(null);
 
+  const pushHistory = useCallback(
+    (throttleMs = 0) => {
+      const now = Date.now();
+      if (throttleMs > 0 && now - lastDragCommitRef.current < throttleMs) {
+        return;
+      }
+      lastDragCommitRef.current = now;
+      const snap: HistorySnapshot = {
+        videoSegments: structuredClone(videoSegments),
+        audioSegments: structuredClone(audioSegments),
+        selectedSegId,
+        selectedAudioId,
+      };
+      setUndoStack((prev) => [...prev.slice(-39), snap]);
+      setRedoStack([]);
+    },
+    [audioSegments, selectedAudioId, selectedSegId, videoSegments],
+  );
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const last = undoStack[undoStack.length - 1];
+    const currentSnap: HistorySnapshot = {
+      videoSegments: structuredClone(videoSegments),
+      audioSegments: structuredClone(audioSegments),
+      selectedSegId,
+      selectedAudioId,
+    };
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev, currentSnap]);
+    setVideoSegments(last.videoSegments);
+    setAudioSegments(last.audioSegments);
+    setSelectedSegId(last.selectedSegId);
+    setSelectedAudioId(last.selectedAudioId);
+  }, [audioSegments, selectedAudioId, selectedSegId, undoStack, videoSegments]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const nextSnap = redoStack[redoStack.length - 1];
+    const currentSnap: HistorySnapshot = {
+      videoSegments: structuredClone(videoSegments),
+      audioSegments: structuredClone(audioSegments),
+      selectedSegId,
+      selectedAudioId,
+    };
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev, currentSnap]);
+    setVideoSegments(nextSnap.videoSegments);
+    setAudioSegments(nextSnap.audioSegments);
+    setSelectedSegId(nextSnap.selectedSegId);
+    setSelectedAudioId(nextSnap.selectedAudioId);
+  }, [audioSegments, redoStack, selectedAudioId, selectedSegId, videoSegments]);
+
+  // Global keyboard shortcuts: Ctrl+Z / Ctrl+Shift+Z / Frame Step / Space
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setPlayheadTime((t) => Math.max(0, Number((t - 1 / 24).toFixed(4))));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setPlayheadTime((t) => Number((t + 1 / 24).toFixed(4)));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRedo, handleUndo]);
+
+  // Resolve active segment under playhead (so playback & scrubbing automatically show that segment's grade!)
+  const segmentUnderPlayhead = useMemo(() => {
+    let acc = 0;
+    for (const seg of videoSegments) {
+      const dur = Math.max(0.2, seg.sourceOut - seg.sourceIn);
+      if (playheadTime >= acc && playheadTime <= acc + dur) {
+        return seg;
+      }
+      acc += dur;
+    }
+    return videoSegments[0];
+  }, [playheadTime, videoSegments]);
+
+  // Editing target: selected segment when paused, or segment under playhead while playing
+  const activeEditingSegment = useMemo(() => {
+    if (isPlaying && segmentUnderPlayhead) return segmentUnderPlayhead;
+    return videoSegments.find((s) => s.id === selectedSegId) ?? segmentUnderPlayhead ?? videoSegments[0];
+  }, [isPlaying, segmentUnderPlayhead, selectedSegId, videoSegments]);
+
+  const nodes = activeEditingSegment?.nodes ?? [];
+  const outputInputIds = activeEditingSegment?.outputInputIds ?? [];
+
   const selectedNode = useMemo(
     () => nodes.find((n) => n.id === selectedNodeId) ?? nodes[0],
     [nodes, selectedNodeId],
   );
 
+  // GPU Scene always renders the segment currently visible under playhead!
+  const renderSegment = segmentUnderPlayhead ?? activeEditingSegment;
   const scene: GradeSceneState = useMemo(
     () => ({
-      nodes,
-      outputInputIds,
+      nodes: renderSegment?.nodes ?? [],
+      outputInputIds: renderSegment?.outputInputIds ?? [],
       selectedNodeId: selectedNode?.id ?? '',
       splitEnabled,
       splitPosition,
       grain: 0,
     }),
-    [nodes, outputInputIds, selectedNode, splitEnabled, splitPosition],
+    [renderSegment, selectedNode, splitEnabled, splitPosition],
   );
 
   const totalDuration = useMemo(() => {
-    const vSum = videoSegments.reduce((acc, s) => acc + Math.max(0.4, s.sourceOut - s.sourceIn), 0);
+    const vSum = videoSegments.reduce((acc, s) => acc + Math.max(0.2, s.sourceOut - s.sourceIn), 0);
     const aMax = audioSegments.reduce((m, a) => Math.max(m, a.timelineStart + (a.sourceOut - a.sourceIn)), 0);
     return Math.max(1, vSum, aMax);
   }, [videoSegments, audioSegments]);
@@ -104,7 +222,7 @@ export const App: React.FC = () => {
     }
   }, [selectedNode, splitEnabled, splitPosition]);
 
-  // Sync timeline playback with active video segment + detached audio track
+  // Timeline Playhead Ticker
   useEffect(() => {
     if (!isPlaying) {
       if (mediaEl instanceof HTMLVideoElement && !mediaEl.paused) mediaEl.pause();
@@ -114,7 +232,6 @@ export const App: React.FC = () => {
 
     let last = performance.now();
     let raf = 0;
-
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
@@ -124,21 +241,19 @@ export const App: React.FC = () => {
       });
       raf = requestAnimationFrame(tick);
     };
-
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [isPlaying, mediaEl, totalDuration]);
 
-  // Keep <video> element aligned to whichever VideoSegment is under playheadTime
+  // Sync <video> frame to active segment under playhead
   useEffect(() => {
     if (!(mediaEl instanceof HTMLVideoElement)) return;
-
     let acc = 0;
     let activeSeg: VideoSegment | null = null;
     let segLocalTime = 0;
 
     for (const seg of videoSegments) {
-      const dur = Math.max(0.4, seg.sourceOut - seg.sourceIn);
+      const dur = Math.max(0.2, seg.sourceOut - seg.sourceIn);
       if (playheadTime >= acc && playheadTime <= acc + dur) {
         activeSeg = seg;
         segLocalTime = seg.sourceIn + (playheadTime - acc);
@@ -150,7 +265,8 @@ export const App: React.FC = () => {
     if (activeSeg) {
       mediaEl.muted = activeSeg.muted || activeSeg.audioDetached;
       mediaEl.volume = activeSeg.volume;
-      if (Math.abs(mediaEl.currentTime - segLocalTime) > 0.25) {
+      const threshold = isPlaying ? 0.25 : 0.015;
+      if (Math.abs(mediaEl.currentTime - segLocalTime) > threshold) {
         mediaEl.currentTime = segLocalTime;
       }
       if (isPlaying && mediaEl.paused) {
@@ -159,7 +275,7 @@ export const App: React.FC = () => {
     }
   }, [isPlaying, mediaEl, playheadTime, videoSegments]);
 
-  // Keep detached audio element synced with AudioSegments
+  // Sync detached audio segments
   useEffect(() => {
     const activeAudio = audioSegments.find(
       (a) => playheadTime >= a.timelineStart && playheadTime <= a.timelineStart + (a.sourceOut - a.sourceIn),
@@ -170,15 +286,13 @@ export const App: React.FC = () => {
       }
       return;
     }
-    if (!detachedAudioElRef.current) {
-      detachedAudioElRef.current = new Audio();
-    }
+    if (!detachedAudioElRef.current) detachedAudioElRef.current = new Audio();
     const audEl = detachedAudioElRef.current;
     if (audEl.src !== activeAudio.srcUrl) audEl.src = activeAudio.srcUrl;
     audEl.muted = activeAudio.muted;
     audEl.volume = activeAudio.volume;
     const targetTime = activeAudio.sourceIn + (playheadTime - activeAudio.timelineStart);
-    if (Math.abs(audEl.currentTime - targetTime) > 0.25) {
+    if (Math.abs(audEl.currentTime - targetTime) > 0.22) {
       audEl.currentTime = targetTime;
     }
     if (isPlaying && audEl.paused) {
@@ -186,17 +300,31 @@ export const App: React.FC = () => {
     }
   }, [audioSegments, isPlaying, playheadTime]);
 
+  // Helper to update ONLY the currently active segment's nodes/outputs
+  const mutateActiveSegment = useCallback(
+    (updater: (seg: VideoSegment) => VideoSegment, throttleHistoryMs = 0) => {
+      if (!activeEditingSegment) return;
+      pushHistory(throttleHistoryMs);
+      const targetId = activeEditingSegment.id;
+      setVideoSegments((prev) => prev.map((s) => (s.id === targetId ? updater(s) : s)));
+    },
+    [activeEditingSegment, pushHistory],
+  );
+
   const handleUpdateSelectedNodeParams = useCallback(
     (patch: Partial<NodeGradeParams>) => {
-      setNodes((prev) =>
-        prev.map((n) =>
-          n.id === (selectedNode?.id ?? '')
-            ? { ...n, params: { ...n.params, ...patch } }
-            : n,
-        ),
+      const targetNodeId = selectedNode?.id ?? '';
+      mutateActiveSegment(
+        (seg) => ({
+          ...seg,
+          nodes: seg.nodes.map((n) =>
+            n.id === targetNodeId ? { ...n, params: { ...n.params, ...patch } } : n,
+          ),
+        }),
+        700,
       );
     },
-    [selectedNode?.id],
+    [mutateActiveSegment, selectedNode?.id],
   );
 
   const handleSelectClip = (clip: ClipItem) => {
@@ -204,15 +332,13 @@ export const App: React.FC = () => {
     setPlayheadTime(0);
     setActiveClip(clip);
     setMediaEl(null);
-    const nextNodes = clip.defaultNodes ? structuredClone(clip.defaultNodes) : createDefaultNodes();
-    const nextOuts = clip.defaultOutputInputs ?? [nextNodes[nextNodes.length - 1]?.id ?? SOURCE_PORT_ID];
-    setNodes(nextNodes);
-    setOutputInputIds(nextOuts);
-    setSelectedNodeId(nextNodes[0]?.id ?? '');
-    const initialSeg = makeInitialVideoSegment(clip);
-    setVideoSegments([initialSeg]);
-    setSelectedSegId(initialSeg.id);
+    const seg = makeInitialVideoSegment(clip);
+    setVideoSegments([seg]);
+    setSelectedSegId(seg.id);
+    setSelectedNodeId(seg.nodes[0]?.id ?? '');
     setAudioSegments([]);
+    setUndoStack([]);
+    setRedoStack([]);
   };
 
   const loadLocalFile = (file: File) => {
@@ -242,10 +368,22 @@ export const App: React.FC = () => {
         setMediaEl(video);
         setVideoSegments([seg]);
         setSelectedSegId(seg.id);
+        setSelectedNodeId(seg.nodes[0]?.id ?? '');
         setAudioSegments([]);
+        setUndoStack([]);
+        setRedoStack([]);
         setPlayheadTime(0);
         setIsPlaying(false);
-        setTimelineOpen(true); // Automatically reveal Jianying-style editing track for uploaded video!
+        setTimelineOpen(true);
+
+        // Asynchronously extract filmstrip frame thumbnails for the video track
+        void extractVideoThumbnails(url, dur, 18).then((thumbs) => {
+          if (thumbs.length > 0) {
+            setVideoSegments((prev) =>
+              prev.map((s) => (s.clipId === imported.id ? { ...s, thumbnails: thumbs } : s)),
+            );
+          }
+        });
       };
     } else {
       const img = new Image();
@@ -268,64 +406,77 @@ export const App: React.FC = () => {
         setMediaEl(img);
         setVideoSegments([seg]);
         setSelectedSegId(seg.id);
+        setSelectedNodeId(seg.nodes[0]?.id ?? '');
         setAudioSegments([]);
+        setUndoStack([]);
+        setRedoStack([]);
         setPlayheadTime(0);
         setIsPlaying(false);
       };
     }
   };
 
-  // --- Node Graph Handlers ---
+  // --- Per-Segment Node Graph Handlers ---
   const handleAddNode = (kind: NodeKind, worldX?: number, worldY?: number) => {
-    if (nodes.length >= MAX_GPU_NODES) return;
-    const x = worldX ?? 260 + ((nodes.length % 4) * 220);
-    const y = worldY ?? 120 + (Math.floor(nodes.length / 4) * 120);
-    const upstreamId = outputInputIds[0] ?? SOURCE_PORT_ID;
-    const created = createNodeTemplate(kind, nodes.length + 1, x, y, [upstreamId]);
-    setNodes((prev) => [...prev, created]);
-    // Route output through the newly appended node by default if user added from stack
-    if (worldX === undefined) {
-      setOutputInputIds([created.id]);
-    }
+    if (!activeEditingSegment || activeEditingSegment.nodes.length >= MAX_GPU_NODES) return;
+    const x = worldX ?? 260 + ((activeEditingSegment.nodes.length % 4) * 220);
+    const y = worldY ?? 120 + (Math.floor(activeEditingSegment.nodes.length / 4) * 120);
+    const upstreamId = activeEditingSegment.outputInputIds[0] ?? SOURCE_PORT_ID;
+    const created = createNodeTemplate(kind, activeEditingSegment.nodes.length + 1, x, y, [upstreamId]);
+
+    mutateActiveSegment((seg) => ({
+      ...seg,
+      nodes: [...seg.nodes, created],
+      outputInputIds: worldX === undefined ? [created.id] : seg.outputInputIds,
+    }));
     setSelectedNodeId(created.id);
   };
 
   const handleAddWire = (fromId: string, toId: string) => {
     if (fromId === toId) return;
-    if (toId === OUTPUT_PORT_ID) {
-      setOutputInputIds((prev) => (prev.includes(fromId) ? prev : [...prev, fromId]));
-      return;
-    }
-    // Prevent simple 2-cycle
-    setNodes((prev) =>
-      prev.map((n) => {
-        if (n.id !== toId) return n;
-        if (n.inputIds.includes(fromId)) return n;
-        return { ...n, inputIds: [...n.inputIds, fromId] };
-      }),
-    );
+    mutateActiveSegment((seg) => {
+      if (toId === OUTPUT_PORT_ID) {
+        if (seg.outputInputIds.includes(fromId)) return seg;
+        return { ...seg, outputInputIds: [...seg.outputInputIds, fromId] };
+      }
+      return {
+        ...seg,
+        nodes: seg.nodes.map((n) =>
+          n.id === toId && !n.inputIds.includes(fromId)
+            ? { ...n, inputIds: [...n.inputIds, fromId] }
+            : n,
+        ),
+      };
+    });
   };
 
   const handleRemoveWire = (fromId: string, toId: string) => {
-    if (toId === OUTPUT_PORT_ID) {
-      setOutputInputIds((prev) => prev.filter((id) => id !== fromId));
-      return;
-    }
-    setNodes((prev) =>
-      prev.map((n) => (n.id === toId ? { ...n, inputIds: n.inputIds.filter((id) => id !== fromId) } : n)),
-    );
+    mutateActiveSegment((seg) => {
+      if (toId === OUTPUT_PORT_ID) {
+        return { ...seg, outputInputIds: seg.outputInputIds.filter((id) => id !== fromId) };
+      }
+      return {
+        ...seg,
+        nodes: seg.nodes.map((n) =>
+          n.id === toId ? { ...n, inputIds: n.inputIds.filter((id) => id !== fromId) } : n,
+        ),
+      };
+    });
   };
 
   const handleToggleNode = (id: string) => {
-    setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, enabled: !n.enabled } : n)));
+    mutateActiveSegment((seg) => ({
+      ...seg,
+      nodes: seg.nodes.map((n) => (n.id === id ? { ...n, enabled: !n.enabled } : n)),
+    }));
   };
 
   const handleDeleteNode = (id: string) => {
-    setNodes((prev) => {
-      if (prev.length <= 1) return prev;
-      const deleted = prev.find((n) => n.id === id);
+    if (!activeEditingSegment || activeEditingSegment.nodes.length <= 1) return;
+    mutateActiveSegment((seg) => {
+      const deleted = seg.nodes.find((n) => n.id === id);
       const fallbackUp = deleted?.inputIds ?? [SOURCE_PORT_ID];
-      const filtered = prev
+      const filtered = seg.nodes
         .filter((n) => n.id !== id)
         .map((n) => {
           if (!n.inputIds.includes(id)) return n;
@@ -333,34 +484,63 @@ export const App: React.FC = () => {
           return { ...n, inputIds: Array.from(new Set(replaced)) };
         });
       if (selectedNodeId === id && filtered[0]) setSelectedNodeId(filtered[0].id);
-      return filtered;
+      return {
+        ...seg,
+        nodes: filtered,
+        outputInputIds: seg.outputInputIds.filter((oid) => oid !== id),
+      };
     });
-    setOutputInputIds((prev) => prev.filter((oid) => oid !== id));
   };
 
   const handleReorderNodes = (reordered: GradeNode[]) => {
-    const relinked = reordered.map((n, idx) => ({
-      ...n,
-      inputIds: idx === 0 ? [SOURCE_PORT_ID] : [reordered[idx - 1].id],
-    }));
-    setNodes(relinked);
-    const lastId = relinked[relinked.length - 1]?.id;
-    if (lastId) setOutputInputIds([lastId]);
+    mutateActiveSegment((seg) => {
+      const relinked = reordered.map((n, idx) => ({
+        ...n,
+        inputIds: idx === 0 ? [SOURCE_PORT_ID] : [reordered[idx - 1].id],
+      }));
+      const lastId = relinked[relinked.length - 1]?.id;
+      return {
+        ...seg,
+        nodes: relinked,
+        outputInputIds: lastId ? [lastId] : seg.outputInputIds,
+      };
+    });
   };
 
-  // --- Jianying-style Timeline Editing Handlers ---
+  // --- Timeline Scrubbing (auto-selects segment under playhead so color grading tracks the frame!) ---
+  const handleSeek = (t: number) => {
+    setPlayheadTime(t);
+    let acc = 0;
+    for (const seg of videoSegments) {
+      const dur = Math.max(0.2, seg.sourceOut - seg.sourceIn);
+      if (t >= acc && t <= acc + dur) {
+        if (seg.id !== selectedSegId) {
+          setSelectedSegId(seg.id);
+          setSelectedAudioId(null);
+          if (seg.nodes[0]) setSelectedNodeId(seg.nodes[0].id);
+        }
+        break;
+      }
+      acc += dur;
+    }
+  };
+
   const handleSplitAtPlayhead = () => {
     let acc = 0;
     for (let i = 0; i < videoSegments.length; i++) {
       const seg = videoSegments[i];
-      const dur = Math.max(0.4, seg.sourceOut - seg.sourceIn);
-      if (playheadTime > acc + 0.15 && playheadTime < acc + dur - 0.15) {
+      const dur = Math.max(0.2, seg.sourceOut - seg.sourceIn);
+      if (playheadTime > acc + 0.08 && playheadTime < acc + dur - 0.08) {
+        pushHistory();
         const cutPoint = seg.sourceIn + (playheadTime - acc);
         const left: VideoSegment = { ...seg, sourceOut: cutPoint };
         const right: VideoSegment = {
           ...seg,
           id: `vseg-${Date.now()}-${Math.floor(Math.random() * 999)}`,
           sourceIn: cutPoint,
+          // Deep clone independent grade so subsequent edits only affect this segment!
+          nodes: structuredClone(seg.nodes),
+          outputInputIds: [...seg.outputInputIds],
         };
         const next = [...videoSegments];
         next.splice(i, 1, left, right);
@@ -378,11 +558,11 @@ export const App: React.FC = () => {
     const seg = videoSegments[idx];
     if (seg.audioDetached) return;
 
+    pushHistory();
     let startOffset = 0;
     for (let i = 0; i < idx; i++) {
-      startOffset += Math.max(0.4, videoSegments[i].sourceOut - videoSegments[i].sourceIn);
+      startOffset += Math.max(0.2, videoSegments[i].sourceOut - videoSegments[i].sourceIn);
     }
-
     const detached: AudioSegment = {
       id: `aud-${Date.now()}`,
       name: `${seg.name} (音轨)`,
@@ -401,6 +581,7 @@ export const App: React.FC = () => {
   };
 
   const handleToggleMuteSelected = () => {
+    pushHistory();
     if (selectedSegId) {
       setVideoSegments((prev) => prev.map((v) => (v.id === selectedSegId ? { ...v, muted: !v.muted } : v)));
     } else if (selectedAudioId) {
@@ -410,9 +591,11 @@ export const App: React.FC = () => {
 
   const handleDeleteSelected = () => {
     if (selectedSegId && videoSegments.length > 1) {
+      pushHistory();
       setVideoSegments((prev) => prev.filter((v) => v.id !== selectedSegId));
       setSelectedSegId(null);
     } else if (selectedAudioId) {
+      pushHistory();
       setAudioSegments((prev) => prev.filter((a) => a.id !== selectedAudioId));
       setSelectedAudioId(null);
     }
@@ -447,7 +630,6 @@ export const App: React.FC = () => {
           let r = ri / (size - 1);
           let g = gi / (size - 1);
           let b = bi / (size - 1);
-
           for (const n of ordered) {
             const p = n.params;
             let lr = s2l(r) * Math.pow(2, p.exposure) * (1 + p.temperature * 0.18);
@@ -499,14 +681,18 @@ export const App: React.FC = () => {
         nodeCount={nodes.length}
         nodeGraphOpen={nodeGraphOpen}
         timelineOpen={timelineOpen}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onToggleSplit={() => setSplitEnabled((v) => !v)}
         onToggleNodeGraph={() => setNodeGraphOpen((v) => !v)}
         onToggleTimeline={() => setTimelineOpen((v) => !v)}
         onResetGrade={() => {
-          const reset = activeClip.defaultNodes ? structuredClone(activeClip.defaultNodes) : createDefaultNodes();
-          setNodes(reset);
-          setOutputInputIds(activeClip.defaultOutputInputs ?? [reset[reset.length - 1]?.id ?? SOURCE_PORT_ID]);
-          setSelectedNodeId(reset[0]?.id ?? '');
+          const resetNodes = activeClip.defaultNodes ? structuredClone(activeClip.defaultNodes) : createDefaultNodes();
+          const resetOuts = activeClip.defaultOutputInputs ?? [resetNodes[resetNodes.length - 1]?.id ?? SOURCE_PORT_ID];
+          mutateActiveSegment((seg) => ({ ...seg, nodes: resetNodes, outputInputIds: resetOuts }));
+          setSelectedNodeId(resetNodes[0]?.id ?? '');
         }}
         onImportMedia={() => fileInputRef.current?.click()}
         onExportFrame={handleExportFrame}
@@ -530,8 +716,7 @@ export const App: React.FC = () => {
           onImportMedia={() => fileInputRef.current?.click()}
         />
 
-        {/* Center Column: Video Viewport + Non-Blocking Node Workspace + Jianying Timeline */}
-        <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <CinemaViewport
             scene={scene}
             selectedNode={selectedNode}
@@ -541,7 +726,7 @@ export const App: React.FC = () => {
             totalDuration={totalDuration}
             isPlaying={isPlaying}
             onTogglePlay={() => setIsPlaying((p) => !p)}
-            onSeekZero={() => setPlayheadTime(0)}
+            onSeekZero={() => handleSeek(0)}
             onSplitChange={setSplitPosition}
             onMaskMove={(x, y) => handleUpdateSelectedNodeParams({ maskX: x, maskY: y })}
             onDropFile={loadLocalFile}
@@ -560,7 +745,13 @@ export const App: React.FC = () => {
                 onSelectNode={setSelectedNodeId}
                 onAddNode={handleAddNode}
                 onMoveNode={(id, x, y) =>
-                  setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, x, y } : n)))
+                  mutateActiveSegment(
+                    (seg) => ({
+                      ...seg,
+                      nodes: seg.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
+                    }),
+                    800,
+                  )
                 }
                 onAddWire={handleAddWire}
                 onRemoveWire={handleRemoveWire}
@@ -579,27 +770,38 @@ export const App: React.FC = () => {
                 selectedAudioId={selectedAudioId}
                 playheadTime={playheadTime}
                 totalDuration={totalDuration}
+                sourceTotalDuration={activeClip.durationSec}
                 isPlaying={isPlaying}
+                canUndo={undoStack.length > 0}
+                canRedo={redoStack.length > 0}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
                 onSelectVideoSeg={(id) => {
                   setSelectedSegId(id);
                   setSelectedAudioId(null);
+                  const seg = videoSegments.find((s) => s.id === id);
+                  if (seg?.nodes[0]) setSelectedNodeId(seg.nodes[0].id);
                 }}
                 onSelectAudioSeg={(id) => {
                   setSelectedAudioId(id);
                   setSelectedSegId(null);
                 }}
-                onSeek={(t) => setPlayheadTime(t)}
+                onSeek={handleSeek}
                 onTogglePlay={() => setIsPlaying((p) => !p)}
                 onSplitAtPlayhead={handleSplitAtPlayhead}
                 onDetachAudio={handleDetachAudio}
                 onToggleMuteSelected={handleToggleMuteSelected}
                 onDeleteSelected={handleDeleteSelected}
-                onReorderVideoSegments={setVideoSegments}
-                onMoveAudioSegment={(id, nextStart) =>
+                onReorderVideoSegments={(next) => {
+                  pushHistory();
+                  setVideoSegments(next);
+                }}
+                onMoveAudioSegment={(id, nextStart) => {
+                  pushHistory(700);
                   setAudioSegments((prev) =>
                     prev.map((a) => (a.id === id ? { ...a, timelineStart: nextStart } : a)),
-                  )
-                }
+                  );
+                }}
                 onClose={() => setTimelineOpen(false)}
               />
             )}

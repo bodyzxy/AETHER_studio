@@ -107,6 +107,11 @@ export interface VideoSegment {
   volume: number;
   palette: [string, string, string];
   waveform: number[];
+  /** Extracted filmstrip data-URLs for frame-level visual editing */
+  thumbnails?: string[];
+  /** Independent color grading node graph for THIS segment */
+  nodes: GradeNode[];
+  outputInputIds: string[];
 }
 
 export interface AudioSegment {

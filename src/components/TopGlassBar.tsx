@@ -1,5 +1,15 @@
 import React from 'react';
-import { Upload, SplitSquareHorizontal, RotateCcw, Download, GitBranch, FileCode2, Scissors } from 'lucide-react';
+import {
+  Upload,
+  SplitSquareHorizontal,
+  RotateCcw,
+  Download,
+  GitBranch,
+  FileCode2,
+  Scissors,
+  Undo2,
+  Redo2,
+} from 'lucide-react';
 import { GlassButton } from './GlassButton';
 import type { ActiveBackend } from '../engine/webgpuPipeline';
 import type { ClipItem } from '../types/grading';
@@ -11,6 +21,10 @@ interface TopGlassBarProps {
   nodeCount: number;
   nodeGraphOpen: boolean;
   timelineOpen: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onToggleSplit: () => void;
   onToggleNodeGraph: () => void;
   onToggleTimeline: () => void;
@@ -27,6 +41,10 @@ export const TopGlassBar: React.FC<TopGlassBarProps> = ({
   nodeCount,
   nodeGraphOpen,
   timelineOpen,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   onToggleSplit,
   onToggleNodeGraph,
   onToggleTimeline,
@@ -45,7 +63,7 @@ export const TopGlassBar: React.FC<TopGlassBarProps> = ({
         zIndex: 20,
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <div
           className="glass-panel"
           style={{
@@ -89,6 +107,13 @@ export const TopGlassBar: React.FC<TopGlassBarProps> = ({
         <GlassButton onClick={onImportMedia}>
           <Upload size={13.5} />
           <span>导入视频 / 图片</span>
+        </GlassButton>
+
+        <GlassButton onClick={onUndo} disabled={!canUndo} title="撤销 (Ctrl+Z)" style={{ padding: '7px 10px', opacity: canUndo ? 1 : 0.4 }}>
+          <Undo2 size={13.5} />
+        </GlassButton>
+        <GlassButton onClick={onRedo} disabled={!canRedo} title="重做 (Ctrl+Shift+Z)" style={{ padding: '7px 10px', opacity: canRedo ? 1 : 0.4 }}>
+          <Redo2 size={13.5} />
         </GlassButton>
       </div>
 
