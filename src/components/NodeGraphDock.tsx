@@ -16,7 +16,7 @@ interface NodeGraphDockProps {
   selectedNodeId: string;
   onClose: () => void;
   onSelectNode: (id: string) => void;
-  onAddNode: (kind: NodeKind, worldX?: number, worldY?: number) => void;
+  onInsertAfterNode: (afterId: string, kind: NodeKind, worldX: number, worldY: number) => void;
   onMoveNode: (id: string, x: number, y: number) => void;
   onAddWire: (fromId: string, toId: string) => void;
   onRemoveWire: (fromId: string, toId: string) => void;
@@ -26,8 +26,16 @@ interface NodeGraphDockProps {
 
 const NODE_W = 168;
 const NODE_H = 66;
-const SOURCE_POS = { x: 40, y: 120 };
-const OUTPUT_POS = { x: 980, y: 120 };
+const ENDPOINT_W = 94;
+const ENDPOINT_H = 48;
+
+const NODE_PICKER_ITEMS: { kind: NodeKind; label: string; desc: string }[] = [
+  { kind: 'primary', label: '曝光平衡', desc: '曝光 / 反差 / 高光阴影' },
+  { kind: 'balance', label: '色彩平衡', desc: '色温 / 色调 / 色轮' },
+  { kind: 'curve', label: '电影曲线', desc: '5 点样条曲线' },
+  { kind: 'lut', label: '胶片 LUT', desc: '胶片色彩映射' },
+  { kind: 'window', label: '局部遮罩', desc: 'Power Window 选区' },
+];
 
 export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
   nodes,
@@ -35,7 +43,7 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
   selectedNodeId,
   onClose,
   onSelectNode,
-  onAddNode,
+  onInsertAfterNode,
   onMoveNode,
   onAddWire,
   onRemoveWire,
@@ -45,6 +53,11 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 24, y: 18 });
   const [zoom, setZoom] = useState<number>(0.95);
+
+  // Movable Start (原片输入) & End (成片输出) positions!
+  const [sourcePos, setSourcePos] = useState<{ x: number; y: number }>({ x: 36, y: 120 });
+  const [outputPos, setOutputPos] = useState<{ x: number; y: number }>({ x: 760, y: 120 });
+
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const panStartRef = useRef<{ mx: number; my: number; px: number; py: number }>({
     mx: 0,
@@ -53,17 +66,23 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
     py: 0,
   });
 
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const nodeDragRef = useRef<{ startMx: number; startMy: number; origX: number; origY: number }>({
+  // Node dragging (supports regular nodes + SOURCE_PORT_ID + OUTPUT_PORT_ID)
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const dragRef = useRef<{ startMx: number; startMy: number; origX: number; origY: number }>({
     startMx: 0,
     startMy: 0,
     origX: 0,
     origY: 0,
   });
 
-  const [linkingFromId, setLinkingFromId] = useState<string | null>(null);
+  // Dify-style Drag-to-Connect Wiring
+  const [wireDragFromId, setWireDragFromId] = useState<string | null>(null);
+  const [hoveredTargetId, setHoveredTargetId] = useState<string | null>(null);
   const [mouseWorld, setMouseWorld] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [dockHeight, setDockHeight] = useState<number>(270);
+
+  // '+' Quick Add Popover on a node's right edge
+  const [addPopoverForId, setAddPopoverForId] = useState<string | null>(null);
+  const [dockHeight, setDockHeight] = useState<number>(275);
 
   const plan = useMemo(() => compileDagPlan(nodes, outputInputIds), [nodes, outputInputIds]);
 
@@ -77,20 +96,39 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
   };
 
   const getOutPort = (id: string) => {
-    if (id === SOURCE_PORT_ID) return { x: SOURCE_POS.x + 88, y: SOURCE_POS.y + 24 };
+    if (id === SOURCE_PORT_ID) return { x: sourcePos.x + ENDPOINT_W, y: sourcePos.y + ENDPOINT_H / 2 };
     const n = nodes.find((item) => item.id === id);
     if (!n) return { x: 0, y: 0 };
     return { x: n.x + NODE_W, y: n.y + NODE_H / 2 };
   };
 
   const getInPort = (id: string) => {
-    if (id === OUTPUT_PORT_ID) return { x: OUTPUT_POS.x, y: OUTPUT_POS.y + 24 };
+    if (id === OUTPUT_PORT_ID) return { x: outputPos.x, y: outputPos.y + ENDPOINT_H / 2 };
     const n = nodes.find((item) => item.id === id);
     if (!n) return { x: 0, y: 0 };
     return { x: n.x, y: n.y + NODE_H / 2 };
   };
 
-  // Build all visual edges
+  // Hit-test target node when releasing a dragged Dify wire
+  const findTargetAtWorld = (wx: number, wy: number, fromId: string): string | null => {
+    if (
+      fromId !== OUTPUT_PORT_ID &&
+      wx >= outputPos.x - 16 &&
+      wx <= outputPos.x + ENDPOINT_W + 8 &&
+      wy >= outputPos.y - 10 &&
+      wy <= outputPos.y + ENDPOINT_H + 10
+    ) {
+      return OUTPUT_PORT_ID;
+    }
+    for (const n of nodes) {
+      if (n.id === fromId) continue;
+      if (wx >= n.x - 16 && wx <= n.x + NODE_W + 8 && wy >= n.y - 10 && wy <= n.y + NODE_H + 10) {
+        return n.id;
+      }
+    }
+    return null;
+  };
+
   const edges: { from: string; to: string; active: boolean }[] = [];
   for (const n of nodes) {
     for (const up of n.inputIds) {
@@ -156,49 +194,13 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
       {/* Toolbar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 12.5, fontWeight: 700 }}>无限节点工作台（实时映射上方画面）</span>
+          <span style={{ fontSize: 12.5, fontWeight: 700 }}>无限节点工作台</span>
           <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            {linkingFromId
-              ? '连线模式：可连续点击多个目标左端口进行分支连接（点空白处结束）'
-              : '拖拽空白区无限平移 · 滚轮缩放 · 点击线中 × 断开连接'}
+            按住节点右侧 <strong>●</strong> 直接拉线到目标节点松手即连 · 点 <strong>+</strong> 在后面添加节点 · 所有节点含起止点均可自由拖动
           </span>
-          {linkingFromId && (
-            <GlassButton
-              active
-              onClick={() => setLinkingFromId(null)}
-              style={{ padding: '3px 9px', fontSize: 11 }}
-            >
-              结束连线
-            </GlassButton>
-          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          {(
-            [
-              ['primary', '+ 曝光'],
-              ['balance', '+ 色轮'],
-              ['curve', '+ 曲线'],
-              ['lut', '+ LUT'],
-              ['window', '+ 遮罩'],
-            ] as [NodeKind, string][]
-          ).map(([kind, label]) => (
-            <GlassButton
-              key={kind}
-              onClick={() => {
-                const centerWorldX = (-pan.x + 360) / zoom;
-                const centerWorldY = (-pan.y + 110) / zoom;
-                onAddNode(kind, Math.round(centerWorldX), Math.round(centerWorldY));
-              }}
-              style={{ padding: '4px 9px', fontSize: 11 }}
-            >
-              <Plus size={11} />
-              <span>{label}</span>
-            </GlassButton>
-          ))}
-
-          <span style={{ width: 1, height: 16, background: 'rgba(134,146,162,0.25)' }} />
-
           <GlassButton onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.12).toFixed(2))))} style={{ padding: '4px 7px' }} title="缩小">
             <ZoomOut size={12} />
           </GlassButton>
@@ -208,7 +210,16 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
           <GlassButton onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.12).toFixed(2))))} style={{ padding: '4px 7px' }} title="放大">
             <ZoomIn size={12} />
           </GlassButton>
-          <GlassButton onClick={() => { setPan({ x: 24, y: 18 }); setZoom(0.95); }} style={{ padding: '4px 8px', fontSize: 11 }} title="重置画布视角">
+          <GlassButton
+            onClick={() => {
+              setPan({ x: 24, y: 18 });
+              setZoom(0.95);
+              setSourcePos({ x: 36, y: 120 });
+              setOutputPos({ x: 760, y: 120 });
+            }}
+            style={{ padding: '4px 8px', fontSize: 11 }}
+            title="重置画布视角"
+          >
             <LocateFixed size={12} />
           </GlassButton>
           <GlassButton onClick={onClose} style={{ padding: '4px 8px' }} title="收起节点工作台">
@@ -217,7 +228,7 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
         </div>
       </div>
 
-      {/* Infinite Pan & Zoom Dot-Grid Canvas */}
+      {/* Infinite Pan & Zoom Canvas */}
       <div
         ref={canvasRef}
         onWheel={(e) => {
@@ -227,43 +238,60 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
         }}
         onPointerDown={(e) => {
           if (e.button !== 0 && e.button !== 1) return;
+          setAddPopoverForId(null);
           setIsPanning(true);
           panStartRef.current = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y };
         }}
         onPointerMove={(e) => {
-          setMouseWorld(screenToWorld(e.clientX, e.clientY));
+          const w = screenToWorld(e.clientX, e.clientY);
+          setMouseWorld(w);
+
+          if (wireDragFromId) {
+            setHoveredTargetId(findTargetAtWorld(w.x, w.y, wireDragFromId));
+            return;
+          }
+
           if (isPanning) {
             setPan({
               x: panStartRef.current.px + (e.clientX - panStartRef.current.mx),
               y: panStartRef.current.py + (e.clientY - panStartRef.current.my),
             });
-          } else if (draggingNodeId) {
-            const dx = (e.clientX - nodeDragRef.current.startMx) / zoom;
-            const dy = (e.clientY - nodeDragRef.current.startMy) / zoom;
-            onMoveNode(
-              draggingNodeId,
-              nodeDragRef.current.origX + dx,
-              nodeDragRef.current.origY + dy,
-            );
+          } else if (draggingId) {
+            const dx = (e.clientX - dragRef.current.startMx) / zoom;
+            const dy = (e.clientY - dragRef.current.startMy) / zoom;
+            const nx = dragRef.current.origX + dx;
+            const ny = dragRef.current.origY + dy;
+            if (draggingId === SOURCE_PORT_ID) setSourcePos({ x: nx, y: ny });
+            else if (draggingId === OUTPUT_PORT_ID) setOutputPos({ x: nx, y: ny });
+            else onMoveNode(draggingId, nx, ny);
           }
         }}
-        onPointerUp={() => {
+        onPointerUp={(e) => {
+          if (wireDragFromId) {
+            const w = screenToWorld(e.clientX, e.clientY);
+            const target = findTargetAtWorld(w.x, w.y, wireDragFromId);
+            if (target) {
+              onAddWire(wireDragFromId, target);
+            }
+            // Automatically clear drag-wiring state on mouse release!
+            setWireDragFromId(null);
+            setHoveredTargetId(null);
+          }
           setIsPanning(false);
-          setDraggingNodeId(null);
+          setDraggingId(null);
         }}
         onPointerLeave={() => {
           setIsPanning(false);
-          setDraggingNodeId(null);
-        }}
-        onClick={() => {
-          if (linkingFromId) setLinkingFromId(null);
+          setDraggingId(null);
+          setWireDragFromId(null);
+          setHoveredTargetId(null);
         }}
         style={{
           position: 'relative',
           flex: 1,
-          borderRadius: 16,
+          borderRadius: 14,
           overflow: 'hidden',
-          cursor: isPanning ? 'grabbing' : linkingFromId ? 'crosshair' : 'grab',
+          cursor: wireDragFromId ? 'crosshair' : isPanning ? 'grabbing' : 'grab',
           backgroundColor: 'rgba(235, 240, 246, 0.72)',
           backgroundImage: 'radial-gradient(rgba(100, 116, 139, 0.28) 1px, transparent 1px)',
           backgroundSize: `${20 * zoom}px ${20 * zoom}px`,
@@ -272,7 +300,6 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
           boxShadow: 'inset 0 2px 10px rgba(15, 23, 42, 0.05)',
         }}
       >
-        {/* World Transform Layer */}
         <div
           style={{
             position: 'absolute',
@@ -284,7 +311,7 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
             height: 1,
           }}
         >
-          {/* Unbounded SVG Wires */}
+          {/* SVG Wires */}
           <svg
             style={{
               position: 'absolute',
@@ -316,12 +343,13 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
                     />
                     <g
                       style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveWire(edge.from, edge.to);
                       }}
                     >
-                      <circle cx={midX} cy={midY} r={8} fill="rgba(255,255,255,0.9)" stroke="rgba(148,163,184,0.45)" />
+                      <circle cx={midX} cy={midY} r={8} fill="rgba(255,255,255,0.92)" stroke="rgba(148,163,184,0.45)" />
                       <text x={midX} y={midY + 3.5} textAnchor="middle" fontSize="10" fontWeight="700" fill="#64748b">
                         ×
                       </text>
@@ -330,120 +358,205 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
                 );
               })}
 
-              {/* Live Preview Wire while linking */}
-              {linkingFromId && (
-                <path
-                  d={`M ${getOutPort(linkingFromId).x} ${getOutPort(linkingFromId).y} L ${mouseWorld.x} ${mouseWorld.y}`}
-                  fill="none"
-                  stroke="#df1b2f"
-                  strokeWidth={2}
-                  strokeDasharray="4 4"
-                />
+              {/* Dify-style Live Dragging Bezier Wire */}
+              {wireDragFromId && (
+                (() => {
+                  const p1 = getOutPort(wireDragFromId);
+                  const dx = Math.max(40, Math.abs(mouseWorld.x - p1.x) * 0.5);
+                  return (
+                    <path
+                      d={`M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${mouseWorld.x - dx} ${mouseWorld.y}, ${mouseWorld.x} ${mouseWorld.y}`}
+                      fill="none"
+                      stroke="#df1b2f"
+                      strokeWidth={2.4}
+                      strokeDasharray="5 4"
+                    />
+                  );
+                })()
               )}
             </g>
           </svg>
 
-          {/* Source Input Node */}
+          {/* Draggable Source Input Node */}
           <div
-            onPointerDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setDraggingId(SOURCE_PORT_ID);
+              dragRef.current = { startMx: e.clientX, startMy: e.clientY, origX: sourcePos.x, origY: sourcePos.y };
+            }}
             style={{
               position: 'absolute',
-              left: SOURCE_POS.x,
-              top: SOURCE_POS.y,
-              width: 88,
-              height: 48,
+              left: sourcePos.x,
+              top: sourcePos.y,
+              width: ENDPOINT_W,
+              height: ENDPOINT_H,
               borderRadius: 999,
-              background: 'rgba(255,255,255,0.92)',
-              border: '1.5px solid rgba(148,163,184,0.4)',
+              background: 'rgba(255,255,255,0.94)',
+              border: '1.5px solid rgba(148,163,184,0.45)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               fontSize: 11.5,
               fontWeight: 700,
               boxShadow: 'var(--shadow-glass-sm)',
+              cursor: 'grab',
             }}
           >
             原片输入
+            {/* Output drag port */}
             <button
-              title="从原片拉出一条分支连线"
-              onClick={(e) => {
+              title="按住拖向任意节点输入端"
+              onPointerDown={(e) => {
                 e.stopPropagation();
-                setLinkingFromId(linkingFromId === SOURCE_PORT_ID ? null : SOURCE_PORT_ID);
+                setWireDragFromId(SOURCE_PORT_ID);
               }}
               style={{
                 position: 'absolute',
-                right: -7,
-                top: 17,
-                width: 14,
-                height: 14,
+                right: -6,
+                top: ENDPOINT_H / 2 - 6,
+                width: 12,
+                height: 12,
                 borderRadius: '50%',
                 border: '2px solid #fff',
-                background: linkingFromId === SOURCE_PORT_ID ? '#ff263d' : '#df1b2f',
-                cursor: 'pointer',
+                background: '#df1b2f',
+                cursor: 'crosshair',
               }}
             />
+            {/* '+' quick insert node button */}
+            <button
+              title="在原片输入后添加节点"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setAddPopoverForId(addPopoverForId === SOURCE_PORT_ID ? null : SOURCE_PORT_ID);
+              }}
+              style={{
+                position: 'absolute',
+                right: -24,
+                top: ENDPOINT_H / 2 - 8,
+                width: 16,
+                height: 16,
+                borderRadius: '50%',
+                border: '1px solid rgba(223,27,47,0.45)',
+                background: '#ffffff',
+                color: '#df1b2f',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                boxShadow: '0 2px 6px rgba(15,23,42,0.12)',
+              }}
+            >
+              <Plus size={10} />
+            </button>
+
+            {addPopoverForId === SOURCE_PORT_ID && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  left: ENDPOINT_W + 26,
+                  top: -12,
+                  width: 170,
+                  padding: 6,
+                  borderRadius: 12,
+                  background: 'rgba(255,255,255,0.96)',
+                  border: '1px solid rgba(148,163,184,0.35)',
+                  boxShadow: '0 14px 30px rgba(15,23,42,0.18)',
+                  zIndex: 40,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 3,
+                }}
+              >
+                {NODE_PICKER_ITEMS.map((item) => (
+                  <button
+                    key={item.kind}
+                    onClick={() => {
+                      onInsertAfterNode(SOURCE_PORT_ID, item.kind, sourcePos.x + 150, sourcePos.y - 9);
+                      setAddPopoverForId(null);
+                    }}
+                    style={{
+                      padding: '5px 8px',
+                      borderRadius: 8,
+                      border: 'none',
+                      background: 'transparent',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: '#14181f',
+                    }}
+                  >
+                    <span>+ {item.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Final Output Sink Node */}
+          {/* Draggable Final Output Sink Node */}
           <div
-            onPointerDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setDraggingId(OUTPUT_PORT_ID);
+              dragRef.current = { startMx: e.clientX, startMy: e.clientY, origX: outputPos.x, origY: outputPos.y };
+            }}
             style={{
               position: 'absolute',
-              left: OUTPUT_POS.x,
-              top: OUTPUT_POS.y,
-              width: 96,
-              height: 48,
+              left: outputPos.x,
+              top: outputPos.y,
+              width: ENDPOINT_W,
+              height: ENDPOINT_H,
               borderRadius: 999,
               background: 'linear-gradient(135deg, #1b2029, #11151c)',
               color: '#ffffff',
-              border: '1.5px solid rgba(255,255,255,0.3)',
+              border:
+                hoveredTargetId === OUTPUT_PORT_ID
+                  ? '2px solid #ff263d'
+                  : '1.5px solid rgba(255,255,255,0.3)',
+              boxShadow:
+                hoveredTargetId === OUTPUT_PORT_ID
+                  ? '0 0 0 4px rgba(223,27,47,0.28)'
+                  : '0 10px 24px rgba(15,23,42,0.22)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               fontSize: 11.5,
               fontWeight: 700,
-              boxShadow: '0 10px 24px rgba(15,23,42,0.22)',
+              cursor: 'grab',
             }}
           >
-            <button
-              title={linkingFromId ? '连接到成片输出' : '成片输出输入端'}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (linkingFromId) {
-                  onAddWire(linkingFromId, OUTPUT_PORT_ID);
-                }
-              }}
+            <div
               style={{
                 position: 'absolute',
-                left: -7,
-                top: 17,
-                width: 14,
-                height: 14,
+                left: -6,
+                top: ENDPOINT_H / 2 - 6,
+                width: 12,
+                height: 12,
                 borderRadius: '50%',
                 border: '2px solid #fff',
-                background: linkingFromId ? '#ff263d' : '#df1b2f',
-                cursor: 'pointer',
+                background: hoveredTargetId === OUTPUT_PORT_ID ? '#ff263d' : '#df1b2f',
               }}
             />
             成片输出
           </div>
 
-          {/* User Grading Nodes */}
+          {/* Grading Nodes */}
           {nodes.map((node) => {
             const selected = node.id === selectedNodeId;
             const onActivePath = plan.activePathIds.has(node.id);
+            const isHoveredTarget = hoveredTargetId === node.id;
+
             return (
               <div
                 key={node.id}
                 onPointerDown={(e) => {
                   e.stopPropagation();
-                  setDraggingNodeId(node.id);
-                  nodeDragRef.current = {
-                    startMx: e.clientX,
-                    startMy: e.clientY,
-                    origX: node.x,
-                    origY: node.y,
-                  };
+                  setDraggingId(node.id);
+                  dragRef.current = { startMx: e.clientX, startMy: e.clientY, origX: node.x, origY: node.y };
                   onSelectNode(node.id);
                 }}
                 onClick={(e) => e.stopPropagation()}
@@ -453,17 +566,21 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
                   top: node.y,
                   width: NODE_W,
                   height: NODE_H,
-                  borderRadius: 16,
+                  borderRadius: 14,
                   padding: '9px 12px',
-                  background: selected ? 'rgba(255,255,255,0.96)' : 'rgba(255,255,255,0.82)',
-                  border: selected
-                    ? '2px solid var(--accent-red)'
-                    : onActivePath
-                      ? '1.5px solid rgba(223,27,47,0.32)'
-                      : '1.5px dashed rgba(148,163,184,0.55)',
-                  boxShadow: selected
-                    ? '0 12px 26px -8px rgba(223,27,47,0.28)'
-                    : '0 6px 16px -4px rgba(15,23,42,0.12)',
+                  background: selected ? 'rgba(255,255,255,0.96)' : 'rgba(255,255,255,0.84)',
+                  border: isHoveredTarget
+                    ? '2px solid #ff263d'
+                    : selected
+                      ? '2px solid var(--accent-red)'
+                      : onActivePath
+                        ? '1.5px solid rgba(223,27,47,0.32)'
+                        : '1.5px dashed rgba(148,163,184,0.55)',
+                  boxShadow: isHoveredTarget
+                    ? '0 0 0 4px rgba(223,27,47,0.22)'
+                    : selected
+                      ? '0 12px 26px -8px rgba(223,27,47,0.28)'
+                      : '0 6px 16px -4px rgba(15,23,42,0.12)',
                   cursor: 'grab',
                   display: 'flex',
                   flexDirection: 'column',
@@ -471,50 +588,113 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
                   opacity: node.enabled ? 1 : 0.6,
                 }}
               >
-                {/* Input Port (supports multiple incoming branches!) */}
-                <button
-                  title={linkingFromId ? '点击将连线接入此节点' : '输入端'}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (linkingFromId && linkingFromId !== node.id) {
-                      onAddWire(linkingFromId, node.id);
-                    }
-                  }}
+                {/* Input Port */}
+                <div
                   style={{
                     position: 'absolute',
-                    left: -7,
-                    top: NODE_H / 2 - 7,
-                    width: 14,
-                    height: 14,
+                    left: -6,
+                    top: NODE_H / 2 - 6,
+                    width: 12,
+                    height: 12,
                     borderRadius: '50%',
                     border: '2px solid #fff',
-                    background: linkingFromId && linkingFromId !== node.id ? '#ff263d' : '#94a3b8',
-                    cursor: 'pointer',
+                    background: isHoveredTarget ? '#ff263d' : '#94a3b8',
                   }}
                 />
 
-                {/* Output Port (supports 1-to-N fan-out branching!) */}
+                {/* Output Drag Port (Hold & drag to target node!) */}
                 <button
-                  title="点击此输出口，可连续连接多个目标节点"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
+                  title="按住拖向下一个节点或成片输出"
+                  onPointerDown={(e) => {
                     e.stopPropagation();
-                    setLinkingFromId(linkingFromId === node.id ? null : node.id);
+                    setWireDragFromId(node.id);
                   }}
                   style={{
                     position: 'absolute',
-                    right: -7,
-                    top: NODE_H / 2 - 7,
-                    width: 14,
-                    height: 14,
+                    right: -6,
+                    top: NODE_H / 2 - 6,
+                    width: 12,
+                    height: 12,
                     borderRadius: '50%',
                     border: '2px solid #fff',
-                    background: linkingFromId === node.id ? '#ff263d' : '#df1b2f',
-                    cursor: 'pointer',
+                    background: wireDragFromId === node.id ? '#ff263d' : '#df1b2f',
+                    cursor: 'crosshair',
                     boxShadow: '0 2px 6px rgba(223,27,47,0.4)',
                   }}
                 />
+
+                {/* Dify-style '+' Quick Insert Downstream Node Button */}
+                <button
+                  title="在此节点后新建节点"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAddPopoverForId(addPopoverForId === node.id ? null : node.id);
+                  }}
+                  style={{
+                    position: 'absolute',
+                    right: -24,
+                    top: NODE_H / 2 - 8,
+                    width: 16,
+                    height: 16,
+                    borderRadius: '50%',
+                    border: '1px solid rgba(223,27,47,0.45)',
+                    background: '#ffffff',
+                    color: '#df1b2f',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    boxShadow: '0 2px 6px rgba(15,23,42,0.12)',
+                  }}
+                >
+                  <Plus size={10} />
+                </button>
+
+                {addPopoverForId === node.id && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    style={{
+                      position: 'absolute',
+                      left: NODE_W + 26,
+                      top: -12,
+                      width: 175,
+                      padding: 6,
+                      borderRadius: 12,
+                      background: 'rgba(255,255,255,0.97)',
+                      border: '1px solid rgba(148,163,184,0.35)',
+                      boxShadow: '0 14px 30px rgba(15,23,42,0.18)',
+                      zIndex: 40,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                    }}
+                  >
+                    {NODE_PICKER_ITEMS.map((item) => (
+                      <button
+                        key={item.kind}
+                        onClick={() => {
+                          onInsertAfterNode(node.id, item.kind, node.x + 225, node.y);
+                          setAddPopoverForId(null);
+                        }}
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 8,
+                          border: 'none',
+                          background: 'transparent',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 1,
+                        }}
+                      >
+                        <span style={{ fontSize: 11.5, fontWeight: 650, color: '#14181f' }}>+ {item.label}</span>
+                        <span style={{ fontSize: 9.5, color: '#64748b' }}>{item.desc}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: 11.5, fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

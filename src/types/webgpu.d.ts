@@ -82,6 +82,7 @@ interface GPUCanvasContext {
 
 interface HTMLCanvasElement {
   getContext(contextId: 'webgpu'): GPUCanvasContext | null;
+  captureStream(frameRequestRate?: number): MediaStream;
 }
 
 declare const GPUBufferUsage: {

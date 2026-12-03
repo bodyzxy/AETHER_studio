@@ -21,3 +21,4 @@ pollster = "0.4"
 bytemuck = { version = "1.21", features = ["derive"] }
 tokio = { version = "1.43", features = ["sync", "rt-multi-thread"] }
 thiserror = "2.0"
+rfd = { version = "0.15", features = ["tokio"] }

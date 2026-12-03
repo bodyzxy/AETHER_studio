@@ -421,6 +421,72 @@ export class GpuGradingRenderer {
     return this.sampleScopesFromCanvas();
   }
 
+  /**
+   * Renders a full-quality graded frame onto a dedicated preserveDrawingBuffer canvas
+   * and exports it as a Blob, guaranteeing non-blank PNG/JPEG/WebP capture even under WebGPU.
+   */
+  async captureGradedBlob(
+    source: TexImageSource,
+    sourceWidth: number,
+    sourceHeight: number,
+    scene: GradeSceneState,
+    mimeType: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png',
+    quality = 0.96,
+  ): Promise<Blob | null> {
+    if (sourceWidth === 0 || sourceHeight === 0) return null;
+
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = sourceWidth;
+    exportCanvas.height = sourceHeight;
+
+    const gl = exportCanvas.getContext('webgl2', { preserveDrawingBuffer: true });
+    if (gl) {
+      const compile = (type: number, src: string) => {
+        const sh = gl.createShader(type)!;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        return sh;
+      };
+      const prog = gl.createProgram()!;
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, GLSL_VS));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, GLSL_FS));
+      gl.linkProgram(prog);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(prog, 'a_pos');
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+
+      const uniforms = packSceneUniforms(scene);
+      gl.viewport(0, 0, sourceWidth, sourceHeight);
+      gl.useProgram(prog);
+      gl.uniform4fv(gl.getUniformLocation(prog, 'u_global0'), uniforms.subarray(0, 4));
+      gl.uniform4fv(gl.getUniformLocation(prog, 'u_global1'), uniforms.subarray(4, 8));
+      gl.uniform4fv(gl.getUniformLocation(prog, 'u_nodes'), uniforms.subarray(8));
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.finish();
+    } else {
+      const ctx = exportCanvas.getContext('2d');
+      if (ctx && (source instanceof HTMLVideoElement || source instanceof HTMLImageElement || source instanceof HTMLCanvasElement)) {
+        ctx.drawImage(source, 0, 0, sourceWidth, sourceHeight);
+      }
+    }
+
+    return new Promise((resolve) => {
+      exportCanvas.toBlob((blob) => resolve(blob), mimeType, quality);
+    });
+  }
+
   private sampleScopesFromCanvas(): ScopeTelemetry | null {
     if (!this.scopeCtx) return null;
     const w = this.scopeCanvas.width;

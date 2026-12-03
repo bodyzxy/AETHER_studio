@@ -5,7 +5,6 @@ import {
   RotateCcw,
   Download,
   GitBranch,
-  FileCode2,
   Scissors,
   Undo2,
   Redo2,
@@ -30,8 +29,7 @@ interface TopGlassBarProps {
   onToggleTimeline: () => void;
   onResetGrade: () => void;
   onImportMedia: () => void;
-  onExportFrame: () => void;
-  onExportCubeLut: () => void;
+  onOpenExport: () => void;
 }
 
 export const TopGlassBar: React.FC<TopGlassBarProps> = ({
@@ -50,8 +48,7 @@ export const TopGlassBar: React.FC<TopGlassBarProps> = ({
   onToggleTimeline,
   onResetGrade,
   onImportMedia,
-  onExportFrame,
-  onExportCubeLut,
+  onOpenExport,
 }) => {
   return (
     <header
@@ -155,14 +152,9 @@ export const TopGlassBar: React.FC<TopGlassBarProps> = ({
           <span>复位</span>
         </GlassButton>
 
-        <GlassButton onClick={onExportCubeLut}>
-          <FileCode2 size={13} />
-          <span>.cube</span>
-        </GlassButton>
-
-        <GlassButton onClick={onExportFrame} disabled={!activeClip} style={{ borderColor: 'rgba(223, 27, 47, 0.35)', opacity: activeClip ? 1 : 0.45 }}>
+        <GlassButton onClick={onOpenExport} style={{ borderColor: 'rgba(223, 27, 47, 0.35)' }}>
           <Download size={13} color="#df1b2f" />
-          <span>导出帧</span>
+          <span>导出成片 / 静帧</span>
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent-red)' }} />
         </GlassButton>
       </div>

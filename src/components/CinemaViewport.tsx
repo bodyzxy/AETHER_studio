@@ -21,6 +21,7 @@ interface CinemaViewportProps {
   onBackendReady: (backend: ActiveBackend) => void;
   onScopesUpdate: (scopes: ScopeTelemetry | null) => void;
   canvasRefExternal: React.MutableRefObject<HTMLCanvasElement | null>;
+  rendererRefExternal: React.MutableRefObject<GpuGradingRenderer | null>;
 }
 
 function formatTimecode(seconds: number): string {
@@ -49,6 +50,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   onBackendReady,
   onScopesUpdate,
   canvasRefExternal,
+  rendererRefExternal,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -66,8 +68,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     canvasRefExternal.current = canvas;
     const renderer = new GpuGradingRenderer(canvas);
     rendererRef.current = renderer;
+    rendererRefExternal.current = renderer;
     renderer.init().then((b) => onBackendReady(b));
-  }, [canvasRefExternal, onBackendReady]);
+  }, [canvasRefExternal, onBackendReady, rendererRefExternal]);
 
   useEffect(() => {
     const onFsChange = () => {

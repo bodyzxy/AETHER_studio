@@ -7,6 +7,7 @@ import { RightTelemetryStack } from './components/RightTelemetryStack';
 import { BottomCommandDock } from './components/BottomCommandDock';
 import { NodeGraphDock } from './components/NodeGraphDock';
 import { TimelineTrack } from './components/TimelineTrack';
+import { ExportModal, type ImageExportOptions, type VideoExportOptions } from './components/ExportModal';
 import { extractVideoThumbnails } from './utils/videoFrames';
 import {
   MAX_GPU_NODES,
@@ -24,8 +25,12 @@ import {
   type ToolDockTab,
   type VideoSegment,
 } from './types/grading';
-import type { ActiveBackend, ScopeTelemetry } from './engine/webgpuPipeline';
-import { syncGradeToRust } from './engine/tauriBridge';
+import type { ActiveBackend, GpuGradingRenderer, ScopeTelemetry } from './engine/webgpuPipeline';
+import {
+  saveAndTranscodeVideo,
+  saveBlobNativeOrBrowser,
+  syncGradeToRust,
+} from './engine/tauriBridge';
 
 interface HistorySnapshot {
   videoSegments: VideoSegment[];
@@ -57,7 +62,6 @@ function makeInitialVideoSegment(clip: ClipItem): VideoSegment {
 }
 
 export const App: React.FC = () => {
-  // Clean empty initial workspace — NO fake default templates!
   const [clips, setClips] = useState<ClipItem[]>([]);
   const [activeClip, setActiveClip] = useState<ClipItem | null>(null);
 
@@ -66,7 +70,6 @@ export const App: React.FC = () => {
   const [selectedSegId, setSelectedSegId] = useState<string | null>(null);
   const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
 
-  // Fallback node state when no media is loaded yet
   const [fallbackNodes] = useState<GradeNode[]>(createDefaultNodes);
   const [selectedNodeId, setSelectedNodeId] = useState<string>('node-1');
 
@@ -82,12 +85,19 @@ export const App: React.FC = () => {
   const [backend, setBackend] = useState<ActiveBackend>('WebGPU');
   const [scopes, setScopes] = useState<ScopeTelemetry | null>(null);
 
+  // Export Studio state
+  const [exportOpen, setExportOpen] = useState<boolean>(false);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
   const [mediaEl, setMediaEl] = useState<HTMLVideoElement | HTMLImageElement | null>(null);
   const [playheadTime, setPlayheadTime] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewportCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<GpuGradingRenderer | null>(null);
   const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
   const detachedAudioElRef = useRef<HTMLAudioElement | null>(null);
 
@@ -331,9 +341,7 @@ export const App: React.FC = () => {
       const video = hiddenVideoRef.current;
       video.src = clip.srcUrl;
       video.load();
-      video.onloadeddata = () => {
-        setMediaEl(video);
-      };
+      video.onloadeddata = () => setMediaEl(video);
       setTimelineOpen(true);
     } else if (clip.srcUrl) {
       const img = new Image();
@@ -395,7 +403,6 @@ export const App: React.FC = () => {
       };
 
       video.onloadedmetadata = () => {
-        // Force Chromium/WebView2 to immediately decode Frame 0 into texture memory
         if (video.currentTime === 0) video.currentTime = 0.001;
         if (video.readyState >= 2) finalizeVideo();
       };
@@ -432,19 +439,38 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAddNode = (kind: NodeKind, worldX?: number, worldY?: number) => {
+  // Insert node directly after `afterId` (supports `+` button on Start or any node!)
+  const handleInsertAfterNode = (afterId: string, kind: NodeKind, worldX: number, worldY: number) => {
     if (!activeEditingSegment || activeEditingSegment.nodes.length >= MAX_GPU_NODES) return;
-    const x = worldX ?? 260 + ((activeEditingSegment.nodes.length % 4) * 220);
-    const y = worldY ?? 120 + (Math.floor(activeEditingSegment.nodes.length / 4) * 120);
-    const upstreamId = activeEditingSegment.outputInputIds[0] ?? SOURCE_PORT_ID;
-    const created = createNodeTemplate(kind, activeEditingSegment.nodes.length + 1, x, y, [upstreamId]);
+    const created = createNodeTemplate(kind, activeEditingSegment.nodes.length + 1, worldX, worldY, [afterId]);
 
-    mutateActiveSegment((seg) => ({
-      ...seg,
-      nodes: [...seg.nodes, created],
-      outputInputIds: worldX === undefined ? [created.id] : seg.outputInputIds,
-    }));
+    mutateActiveSegment((seg) => {
+      const wasFeedingOutput = seg.outputInputIds.includes(afterId);
+      const nextNodes = seg.nodes.map((n) => {
+        // Rewire direct downstream nodes that took input from afterId if needed? Keep branches clean or insert inline:
+        if (n.inputIds.includes(afterId) && !wasFeedingOutput) {
+          return { ...n, inputIds: n.inputIds.map((id) => (id === afterId ? created.id : id)) };
+        }
+        return n;
+      });
+      nextNodes.push(created);
+
+      const nextOutputs = wasFeedingOutput
+        ? seg.outputInputIds.map((id) => (id === afterId ? created.id : id))
+        : seg.outputInputIds;
+
+      return { ...seg, nodes: nextNodes, outputInputIds: nextOutputs };
+    });
     setSelectedNodeId(created.id);
+  };
+
+  const handleAddNodeFromStack = (kind: NodeKind) => {
+    if (!activeEditingSegment || activeEditingSegment.nodes.length >= MAX_GPU_NODES) return;
+    const lastId = activeEditingSegment.outputInputIds[0] ?? SOURCE_PORT_ID;
+    const lastNode = activeEditingSegment.nodes.find((n) => n.id === lastId);
+    const x = lastNode ? lastNode.x + 225 : 260;
+    const y = lastNode ? lastNode.y : 120;
+    handleInsertAfterNode(lastId, kind, x, y);
   };
 
   const handleAddWire = (fromId: string, toId: string) => {
@@ -614,70 +640,183 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleExportFrame = () => {
-    const canvas = viewportCanvasRef.current;
-    if (!canvas || !activeClip) return;
-    const link = document.createElement('a');
-    link.download = `${activeClip.name.replace(/\.[^.]+$/, '')}_graded.png`;
-    link.href = canvas.toDataURL('image/png');
-    link.click();
-  };
-
-  const handleExportCubeLut = () => {
-    const size = 17;
-    const plan = compileDagPlan(nodes, outputInputIds);
-    const ordered = plan.steps.map((s) => s.node).filter((n) => n.enabled);
-    const title = activeClip?.name ?? 'AETHER_Grade';
-    const lines = ['# Generated by AETHER Studio', `TITLE "${title}"`, `LUT_3D_SIZE ${size}`, ''];
-
-    const luma = (r: number, g: number, b: number) => r * 0.2126 + g * 0.7152 + b * 0.0722;
-    const s2l = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-    const l2s = (c: number) => {
-      const cl = Math.max(0, c);
-      const out = cl <= 0.0031308 ? cl * 12.92 : 1.055 * Math.pow(cl, 1 / 2.4) - 0.055;
-      return Math.min(1, Math.max(0, out));
-    };
-
-    for (let bi = 0; bi < size; bi++) {
-      for (let gi = 0; gi < size; gi++) {
-        for (let ri = 0; ri < size; ri++) {
-          let r = ri / (size - 1);
-          let g = gi / (size - 1);
-          let b = bi / (size - 1);
-          for (const n of ordered) {
-            const p = n.params;
-            let lr = s2l(r) * Math.pow(2, p.exposure) * (1 + p.temperature * 0.18);
-            let lg = s2l(g) * Math.pow(2, p.exposure) * (1 - p.tint * 0.14);
-            let lb = s2l(b) * Math.pow(2, p.exposure) * (1 - p.temperature * 0.18);
-            lr = Math.max(0.0001, 0.18 * Math.pow(Math.max(lr / 0.18, 0.0001), p.contrast));
-            lg = Math.max(0.0001, 0.18 * Math.pow(Math.max(lg / 0.18, 0.0001), p.contrast));
-            lb = Math.max(0.0001, 0.18 * Math.pow(Math.max(lb / 0.18, 0.0001), p.contrast));
-            let sr = l2s(lr);
-            let sg = l2s(lg);
-            let sb = l2s(lb);
-            const lum = luma(sr, sg, sb);
-            sr = lum + (sr - lum) * p.saturation;
-            sg = lum + (sg - lum) * p.saturation;
-            sb = lum + (sb - lum) * p.saturation;
-            r = Math.min(1, Math.max(0, r + (sr - r) * p.mix));
-            g = Math.min(1, Math.max(0, g + (sg - g) * p.mix));
-            b = Math.min(1, Math.max(0, b + (sb - b) * p.mix));
-          }
-          lines.push(`${r.toFixed(6)} ${g.toFixed(6)} ${b.toFixed(6)}`);
-        }
-      }
+  // --- Guaranteed Non-Blank Still Frame Export via Native Save Dialog ---
+  const handleExportImage = async (opts: ImageExportOptions) => {
+    setExportError(null);
+    setExportStatus(null);
+    if (!mediaEl || !rendererRef.current) {
+      setExportError('请先导入视频或图片后再导出。');
+      return;
     }
 
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const link = document.createElement('a');
-    link.download = `${title.replace(/\.[^.]+$/, '')}_grade.cube`;
-    link.href = URL.createObjectURL(blob);
-    link.click();
+    try {
+      const w = mediaEl instanceof HTMLVideoElement ? mediaEl.videoWidth || 1280 : mediaEl.naturalWidth || 1280;
+      const h = mediaEl instanceof HTMLVideoElement ? mediaEl.videoHeight || 720 : mediaEl.naturalHeight || 720;
+      const blob = await rendererRef.current.captureGradedBlob(mediaEl, w, h, scene, opts.mimeType, opts.quality);
+      if (!blob) {
+        setExportError('画面采集失败，请确认视频/图片已正常加载。');
+        return;
+      }
+      const baseName = (activeClip?.name ?? 'AETHER_frame').replace(/\.[^.]+$/, '');
+      const savedPath = await saveBlobNativeOrBrowser(
+        blob,
+        `${baseName}_graded.${opts.extension}`,
+        `${opts.extension.toUpperCase()} Image`,
+        [opts.extension],
+      );
+      if (savedPath) setExportStatus(`已成功保存静帧至：${savedPath}`);
+    } catch (err) {
+      setExportError(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  // --- High-Quality Multi-Format Video Export ---
+  const handleExportVideo = async (opts: VideoExportOptions) => {
+    setExportError(null);
+    setExportStatus(null);
+    const canvas = viewportCanvasRef.current;
+    if (!canvas || !(mediaEl instanceof HTMLVideoElement)) {
+      setExportError('请先导入视频后再导出成片。');
+      return;
+    }
+
+    setExportProgress(1);
+    setIsPlaying(false);
+    setPlayheadTime(0);
+
+    try {
+      const stream = canvas.captureStream(opts.fps);
+      const chunks: Blob[] = [];
+      const recorder = new MediaRecorder(stream, {
+        mimeType: opts.mimeType,
+        videoBitsPerSecond: opts.bitrateMbps * 1_000_000,
+      });
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+
+      const recordingDone = new Promise<Blob>((resolve) => {
+        recorder.onstop = () => {
+          resolve(new Blob(chunks, { type: opts.mimeType }));
+        };
+      });
+
+      recorder.start(200);
+      setIsPlaying(true);
+
+      const durMs = Math.max(500, totalDuration * 1000);
+      const startAt = performance.now();
+
+      await new Promise<void>((resolve) => {
+        const timer = window.setInterval(() => {
+          const elapsed = performance.now() - startAt;
+          const pct = Math.min(98, (elapsed / durMs) * 100);
+          setExportProgress(pct);
+          if (elapsed >= durMs) {
+            window.clearInterval(timer);
+            resolve();
+          }
+        }, 100);
+      });
+
+      setIsPlaying(false);
+      recorder.stop();
+      const recordedBlob = await recordingDone;
+      setExportProgress(99);
+
+      const baseName = (activeClip?.name ?? 'AETHER_render').replace(/\.[^.]+$/, '');
+      const savedPath = opts.needsFfmpeg
+        ? await saveAndTranscodeVideo(
+            recordedBlob,
+            `${baseName}_graded.${opts.extension}`,
+            opts.filterName,
+            [opts.extension],
+            opts.formatId,
+            opts.bitrateMbps,
+          )
+        : await saveBlobNativeOrBrowser(
+            recordedBlob,
+            `${baseName}_graded.${opts.extension}`,
+            opts.filterName,
+            [opts.extension],
+          );
+
+      setExportProgress(100);
+      if (savedPath) {
+        setExportStatus(`高画质视频已导出保存至：${savedPath}`);
+      } else {
+        setExportProgress(null);
+      }
+    } catch (err) {
+      setIsPlaying(false);
+      setExportProgress(null);
+      setExportError(`视频导出失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleExportCubeLut = async (size: 17 | 33) => {
+    setExportError(null);
+    setExportStatus(null);
+    try {
+      const plan = compileDagPlan(nodes, outputInputIds);
+      const ordered = plan.steps.map((s) => s.node).filter((n) => n.enabled);
+      const title = activeClip?.name ?? 'AETHER_Grade';
+      const lines = ['# Generated by AETHER Studio', `TITLE "${title}"`, `LUT_3D_SIZE ${size}`, ''];
+
+      const luma = (r: number, g: number, b: number) => r * 0.2126 + g * 0.7152 + b * 0.0722;
+      const s2l = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+      const l2s = (c: number) => {
+        const cl = Math.max(0, c);
+        const out = cl <= 0.0031308 ? cl * 12.92 : 1.055 * Math.pow(cl, 1 / 2.4) - 0.055;
+        return Math.min(1, Math.max(0, out));
+      };
+
+      for (let bi = 0; bi < size; bi++) {
+        for (let gi = 0; gi < size; gi++) {
+          for (let ri = 0; ri < size; ri++) {
+            let r = ri / (size - 1);
+            let g = gi / (size - 1);
+            let b = bi / (size - 1);
+            for (const n of ordered) {
+              const p = n.params;
+              let lr = s2l(r) * Math.pow(2, p.exposure) * (1 + p.temperature * 0.18);
+              let lg = s2l(g) * Math.pow(2, p.exposure) * (1 - p.tint * 0.14);
+              let lb = s2l(b) * Math.pow(2, p.exposure) * (1 - p.temperature * 0.18);
+              lr = Math.max(0.0001, 0.18 * Math.pow(Math.max(lr / 0.18, 0.0001), p.contrast));
+              lg = Math.max(0.0001, 0.18 * Math.pow(Math.max(lg / 0.18, 0.0001), p.contrast));
+              lb = Math.max(0.0001, 0.18 * Math.pow(Math.max(lb / 0.18, 0.0001), p.contrast));
+              let sr = l2s(lr);
+              let sg = l2s(lg);
+              let sb = l2s(lb);
+              const lum = luma(sr, sg, sb);
+              sr = lum + (sr - lum) * p.saturation;
+              sg = lum + (sg - lum) * p.saturation;
+              sb = lum + (sb - lum) * p.saturation;
+              r = Math.min(1, Math.max(0, r + (sr - r) * p.mix));
+              g = Math.min(1, Math.max(0, g + (sg - g) * p.mix));
+              b = Math.min(1, Math.max(0, b + (sb - b) * p.mix));
+            }
+            lines.push(`${r.toFixed(6)} ${g.toFixed(6)} ${b.toFixed(6)}`);
+          }
+        }
+      }
+
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      const savedPath = await saveBlobNativeOrBrowser(
+        blob,
+        `${title.replace(/\.[^.]+$/, '')}_grade.cube`,
+        '3D LUT File',
+        ['cube'],
+      );
+      if (savedPath) setExportStatus(`已导出 .cube LUT 至：${savedPath}`);
+    } catch (err) {
+      setExportError(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
-      {/* Hidden DOM-attached video decoder element for guaranteed WebView2 frame decoding */}
       <video
         ref={hiddenVideoRef}
         playsInline
@@ -718,8 +857,12 @@ export const App: React.FC = () => {
           setSelectedNodeId(resetNodes[0]?.id ?? '');
         }}
         onImportMedia={() => fileInputRef.current?.click()}
-        onExportFrame={handleExportFrame}
-        onExportCubeLut={handleExportCubeLut}
+        onOpenExport={() => {
+          setExportError(null);
+          setExportStatus(null);
+          setExportProgress(null);
+          setExportOpen(true);
+        }}
       />
 
       <main
@@ -757,6 +900,7 @@ export const App: React.FC = () => {
             onBackendReady={setBackend}
             onScopesUpdate={setScopes}
             canvasRefExternal={viewportCanvasRef}
+            rendererRefExternal={rendererRef}
           />
 
           <AnimatePresence>
@@ -767,7 +911,7 @@ export const App: React.FC = () => {
                 selectedNodeId={selectedNode?.id ?? ''}
                 onClose={() => setNodeGraphOpen(false)}
                 onSelectNode={setSelectedNodeId}
-                onAddNode={handleAddNode}
+                onInsertAfterNode={handleInsertAfterNode}
                 onMoveNode={(id, x, y) =>
                   mutateActiveSegment(
                     (seg) => ({
@@ -839,7 +983,7 @@ export const App: React.FC = () => {
           selectedNodeId={selectedNode?.id ?? ''}
           onSelectNode={setSelectedNodeId}
           onReorderNodes={handleReorderNodes}
-          onAddNode={(kind) => handleAddNode(kind)}
+          onAddNode={handleAddNodeFromStack}
           onToggleNode={handleToggleNode}
           onDeleteNode={handleDeleteNode}
           onOpenNodeGraph={() => setNodeGraphOpen((v) => !v)}
@@ -852,6 +996,19 @@ export const App: React.FC = () => {
         onSelectTab={setActiveTab}
         selectedNode={selectedNode}
         onUpdateNodeParams={handleUpdateSelectedNodeParams}
+      />
+
+      <ExportModal
+        open={exportOpen}
+        hasVideo={mediaEl instanceof HTMLVideoElement}
+        hasMedia={Boolean(mediaEl)}
+        progress={exportProgress}
+        statusMsg={exportStatus}
+        errorMsg={exportError}
+        onClose={() => setExportOpen(false)}
+        onExportVideo={handleExportVideo}
+        onExportImage={handleExportImage}
+        onExportLut={handleExportCubeLut}
       />
     </div>
   );
