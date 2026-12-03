@@ -415,5 +415,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         final_col = mix(final_col, regs[out_b], 0.5);
     }
 
+    let tr_type = i32(round(scene.lut_domain_min.w));
+    let tr_prog = clamp(scene.lut_domain_max.w, 0.0, 1.0);
+    if (tr_type == 1 || tr_type == 2) {
+        final_col *= smoothstep(0.0, 1.0, tr_prog);
+    } else if (tr_type == 3) {
+        final_col = mix(vec3<f32>(1.0), final_col, smoothstep(0.0, 1.0, tr_prog));
+    }
+
     return vec4<f32>(final_col, src.a);
 }

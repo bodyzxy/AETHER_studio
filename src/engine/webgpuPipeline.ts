@@ -68,12 +68,12 @@ function packSceneUniforms(
   out[8] = activeLut.domainMin[0];
   out[9] = activeLut.domainMin[1];
   out[10] = activeLut.domainMin[2];
-  out[11] = 0;
+  out[11] = scene.transitionType ?? 0;
 
   out[12] = activeLut.domainMax[0];
   out[13] = activeLut.domainMax[1];
   out[14] = activeLut.domainMax[2];
-  out[15] = 0;
+  out[15] = scene.transitionProgress ?? 1;
 
   const polyNode =
     steps.find((s) => s.node.id === scene.selectedNodeId && s.node.params.maskShape === 'polygon')?.node ??
@@ -473,6 +473,13 @@ void main() {
   vec3 finalCol = regs[outA];
   if (outB >= 0 && outB <= 8) {
     finalCol = mix(finalCol, regs[outB], 0.5);
+  }
+  int trType = int(floor(u_header[2].w + 0.5));
+  float trProg = clamp(u_header[3].w, 0.0, 1.0);
+  if (trType == 1 || trType == 2) {
+    finalCol *= smoothstep(0.0, 1.0, trProg);
+  } else if (trType == 3) {
+    finalCol = mix(vec3(1.0), finalCol, smoothstep(0.0, 1.0, trProg));
   }
   outColor = vec4(finalCol, src.a);
 }`;

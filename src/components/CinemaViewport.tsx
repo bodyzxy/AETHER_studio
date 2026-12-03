@@ -239,7 +239,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           : {
               position: 'relative',
               flex: 1,
-              minHeight: 0,
+              minHeight: 240,
               padding: 10,
               display: 'flex',
               alignItems: 'center',

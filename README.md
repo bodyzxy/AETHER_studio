@@ -30,8 +30,9 @@
 - **Unbounded Pan & Zoom**: Pan infinitely in all directions and zoom with the mouse wheel; both **Start (`Source Input`)** and **End (`Final Output`)** endpoints are freely movable.
 - **Effortless Drag-to-Wire & `+` Quick Insert**: Drag from any output port directly onto a target node to connect (auto-finishes on release), click `+` behind any node to insert downstream nodes, and build **1-to-N branches** or **multi-branch parallel merges** evaluated by a register-based GPU DAG solver.
 
-### 5. Minimalist Frame-Accurate Timeline & Multi-Format Export
-- **Sharp Practical Editing Track**: Auto-fits clip width to 100% of the track with mouse-wheel zoom down to individual frame ticks, `-1F` / `+1F` frame stepping, filmstrip thumbnails, **Cut/Split**, **Reorder Segments**, **Per-Segment Independent Color Grading**, **Detach Audio Track**, Mute/Delete, and global **Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z`)**.
+### 5. Multi-Track Frame-Accurate Timeline & Multi-Format Export
+- **Multi-Track NLE Layout (Protected Viewport)**: Supports **Main Video Track (`V1`)**, expandable **Overlay Video Tracks (`V2, V3...`)**, and **Audio Tracks (`A1, A2...`)** with per-track **Visibility (Eye)** and **Mute (Speaker)** toggles; the track body scrolls cleanly inside a fixed max-height container so adding tracks never squishes or distorts the center video monitor.
+- **Trim, Speed, Fades, Keyframes & Transitions**: Auto-fits clip width with mouse-wheel frame-level zoom, `-1F` / `+1F` stepping, filmstrip thumbnails, **Edge-Drag Trim Handles**, **`0.25x – 4x` Speed**, **Audio Volume & Fade In / Fade Out envelopes**, **Keyframe Interpolation (`◆`)** for Exposure/Contrast/Saturation/Mask geometry, **Cut/Split**, **Per-Segment Grading**, **Cross Dissolve / Dip Black / Dip White Transitions**, **Detach Audio**, and global **Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z`)**.
 - **Optical Scopes**: Switchable **RGB Parade**, **Luma Waveform**, **RGB Histogram**, and **Vectorscope**.
 - **Export Studio**: Native OS save dialog for **PNG / JPG / WebP** stills, **MP4 (H.264)** and **WebM (VP9 / VP8)** high-bitrate video (`15 / 35 / 50 Mbps`), **`.cube` 3D LUTs**, plus **MOV (ProRes 422 HQ), MKV (HEVC 10-bit), AVI, and GIF** when `ffmpeg` is available on `PATH`.
 
@@ -113,8 +114,9 @@ The built installer will be located at `src-tauri/target/release/bundle/nsis/`.
 - **无限画布与可移动起止点**：支持任意方向无限平移与滚轮缩放，**`原片输入`** 与 **`成片输出`** 端点节点均可自由拖动。
 - **拖拽拉线与 `+` 快捷插点**：按住任意输出端口 `●` 直接拉线至目标节点松手即连并自动结束连线；点击节点后方小 `+` 号弹出菜单即可在下游插入新节点；支持一对多分支、多路并行合流，以及严格的「原片 → 输出」DAG 图求值。
 
-### 5. 简约帧级剪辑轨道与多格式导出
-- **实用棱角剪辑轨道**：自动铺满轨道宽度无多余空白、鼠标滚轮无级缩放到单帧刻度、`-1帧 / +1帧` 步进、连续视频帧缩略图、**切割视频**、**分段独立调色**、**拖拽调整片段顺序**、**声音分离至独立音轨**、静音/删除及全局 **撤销 / 重做（`Ctrl+Z` / `Ctrl+Shift+Z`）**。
+### 5. 多轨道帧级剪辑轨道与多格式导出
+- **多轨道协同与画布高度保护**：支持 **主视频轨 (`V1`)**、可新建多个 **副视频轨 (`V2, V3...`)** 与 **独立音频轨 (`A1, A2...`)**，每条轨道均支持独立的 **显示/隐藏（眼睛）** 与 **静音（喇叭）** 开关；轨道区固定最大高度并支持内部滚动，叠加再多轨道也不会挤压或变形中间的视频监看区。
+- **边缘修剪、倍速、淡入淡出、关键帧与转场**：自动铺满宽度 + 滚轮单帧缩放、`-1帧 / +1帧` 步进、胶片帧缩略图、**拖拽片段左右边缘裁剪起止点**、**`0.25x – 4x` 倍速**、**音量推杆与淡入淡出包络线**、**关键帧动画插值（`◆` 曝光/反差/饱和度/蒙版位置）**、**叠化/闪黑/闪白转场**、**分段独立调色**、**声音分离**以及全局 **撤销 / 重做（`Ctrl+Z` / `Ctrl+Shift+Z`）**。
 - **全模式示波器**：支持切换 **RGB Parade**、**亮度波形图（Waveform）**、**RGB 直方图（Histogram）** 与 **矢量示波器（Vectorscope）**。
 - **高画质多格式导出工作台**：调用 Windows 原生「另存为」对话框，支持导出 **PNG / JPG / WebP** 静帧、**MP4 (H.264) / WebM (VP9 / VP8)** 高码率视频（`15 / 35 / 50 Mbps`）、**`.cube` 3D LUT**；若本机已安装 `ffmpeg`，还可自动转码导出 **MOV (ProRes 422 HQ)、MKV (HEVC 10-bit)、AVI 与 GIF 动图**。
 

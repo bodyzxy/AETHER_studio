@@ -108,6 +108,10 @@ export interface GradeSceneState {
   splitEnabled: boolean;
   splitPosition: number;
   grain: number;
+  /** Active transition overlay: 0 = none, 1 = dissolve fade, 2 = dipBlack, 3 = dipWhite */
+  transitionType?: number;
+  /** 0.0 at cut seam -> 1.0 fully settled */
+  transitionProgress?: number;
 }
 
 export interface ClipItem {
@@ -124,39 +128,80 @@ export interface ClipItem {
   defaultOutputInputs?: string[];
 }
 
+export type TransitionKind = 'none' | 'dissolve' | 'dipBlack' | 'dipWhite';
+
+export interface SegmentTransition {
+  kind: TransitionKind;
+  durationSec: number; // 0.2 .. 2.0
+}
+
+export interface GradeKeyframe {
+  id: string;
+  /** Offset in seconds relative to segment start (timeline duration domain) */
+  timeOffset: number;
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  maskX: number;
+  maskY: number;
+  maskRadius: number;
+}
+
 export interface VideoSegment {
   id: string;
+  trackId: string;
   clipId: string;
   name: string;
   srcUrl?: string;
   isVideo: boolean;
+  /** Start time on the timeline (for overlay tracks; main track flows sequentially) */
+  timelineStart: number;
+  /** Maximum source duration (seconds) so trim handles stay within bounds */
+  maxSourceDuration: number;
   /** Trim window inside source media (seconds) */
   sourceIn: number;
   sourceOut: number;
+  /** Playback speed multiplier: 0.25x .. 4.0x */
+  playbackRate: number;
   /** Detached audio flag */
   audioDetached: boolean;
   muted: boolean;
-  volume: number;
+  volume: number;       // 0.0 .. 2.0
+  fadeInSec: number;    // 0.0 .. 3.0
+  fadeOutSec: number;   // 0.0 .. 3.0
+  transitionIn: SegmentTransition;
+  keyframes: GradeKeyframe[];
   palette: [string, string, string];
   waveform: number[];
-  /** Extracted filmstrip data-URLs for frame-level visual editing */
   thumbnails?: string[];
-  /** Independent color grading node graph for THIS segment */
   nodes: GradeNode[];
   outputInputIds: string[];
 }
 
 export interface AudioSegment {
   id: string;
+  trackId: string;
   name: string;
   srcUrl?: string;
-  /** Timeline start offset (seconds) — freely movable! */
   timelineStart: number;
+  maxSourceDuration: number;
   sourceIn: number;
   sourceOut: number;
+  playbackRate: number;
   muted: boolean;
-  volume: number;
+  volume: number;       // 0.0 .. 2.0
+  fadeInSec: number;    // 0.0 .. 3.0
+  fadeOutSec: number;   // 0.0 .. 3.0
   waveform: number[];
+}
+
+export interface TimelineTrackMeta {
+  id: string;
+  name: string;
+  kind: 'video' | 'audio';
+  isMain?: boolean;
+  visible: boolean;
+  muted: boolean;
 }
 
 export interface LutPreset {
@@ -365,6 +410,47 @@ export function compileDagPlan(nodes: GradeNode[], outputInputIds: string[]): Co
   const outputReg = outRegs.length > 0 ? outRegs[outRegs.length - 1] : 0;
 
   return { steps, outputReg, activePathIds };
+}
+
+export function getSegmentTimelineDuration(seg: Pick<VideoSegment, 'sourceIn' | 'sourceOut' | 'playbackRate'>): number {
+  return Math.max(0.2, (seg.sourceOut - seg.sourceIn) / Math.max(0.25, seg.playbackRate || 1));
+}
+
+/**
+ * Linearly interpolates keyframe animation values at `localTime` (seconds into the segment).
+ */
+export function interpolateKeyframes(
+  keyframes: GradeKeyframe[],
+  localTime: number,
+): Partial<Pick<NodeGradeParams, 'exposure' | 'contrast' | 'saturation' | 'maskX' | 'maskY' | 'maskRadius'>> | null {
+  if (keyframes.length === 0) return null;
+  const sorted = [...keyframes].sort((a, b) => a.timeOffset - b.timeOffset);
+  if (localTime <= sorted[0].timeOffset) {
+    const k = sorted[0];
+    return { exposure: k.exposure, contrast: k.contrast, saturation: k.saturation, maskX: k.maskX, maskY: k.maskY, maskRadius: k.maskRadius };
+  }
+  if (localTime >= sorted[sorted.length - 1].timeOffset) {
+    const k = sorted[sorted.length - 1];
+    return { exposure: k.exposure, contrast: k.contrast, saturation: k.saturation, maskX: k.maskX, maskY: k.maskY, maskRadius: k.maskRadius };
+  }
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (localTime >= a.timeOffset && localTime <= b.timeOffset) {
+      const span = Math.max(0.0001, b.timeOffset - a.timeOffset);
+      const t = (localTime - a.timeOffset) / span;
+      const lerp = (x: number, y: number) => x + (y - x) * t;
+      return {
+        exposure: lerp(a.exposure, b.exposure),
+        contrast: lerp(a.contrast, b.contrast),
+        saturation: lerp(a.saturation, b.saturation),
+        maskX: lerp(a.maskX, b.maskX),
+        maskY: lerp(a.maskY, b.maskY),
+        maskRadius: lerp(a.maskRadius, b.maskRadius),
+      };
+    }
+  }
+  return null;
 }
 
 export const LUT_PRESETS: LutPreset[] = [

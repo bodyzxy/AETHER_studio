@@ -12,23 +12,36 @@ import {
   Redo2,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
+  Plus,
+  Diamond,
   X,
 } from 'lucide-react';
-import type { AudioSegment, VideoSegment } from '../types/grading';
+import {
+  getSegmentTimelineDuration,
+  type AudioSegment,
+  type TimelineTrackMeta,
+  type TransitionKind,
+  type VideoSegment,
+} from '../types/grading';
 
 interface TimelineTrackProps {
+  tracks: TimelineTrackMeta[];
   videoSegments: VideoSegment[];
   audioSegments: AudioSegment[];
   selectedSegId: string | null;
   selectedAudioId: string | null;
   playheadTime: number;
   totalDuration: number;
-  sourceTotalDuration: number;
   isPlaying: boolean;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  onAddTrack: (kind: 'video' | 'audio') => void;
+  onToggleTrackVisible: (trackId: string) => void;
+  onToggleTrackMuted: (trackId: string) => void;
   onSelectVideoSeg: (id: string) => void;
   onSelectAudioSeg: (id: string) => void;
   onSeek: (time: number) => void;
@@ -37,12 +50,21 @@ interface TimelineTrackProps {
   onDetachAudio: () => void;
   onToggleMuteSelected: () => void;
   onDeleteSelected: () => void;
-  onReorderVideoSegments: (next: VideoSegment[]) => void;
+  onReorderMainSegments: (nextMain: VideoSegment[]) => void;
+  onMoveOverlaySegment: (id: string, nextStart: number) => void;
+  onTrimVideoSegment: (id: string, nextIn: number, nextOut: number, nextStart?: number) => void;
+  onUpdateVideoSegment: (id: string, patch: Partial<VideoSegment>) => void;
   onMoveAudioSegment: (id: string, nextStart: number) => void;
+  onTrimAudioSegment: (id: string, nextIn: number, nextOut: number, nextStart: number) => void;
+  onUpdateAudioSegment: (id: string, patch: Partial<AudioSegment>) => void;
+  onDuplicateToSubTrack: (trackId: string) => void;
+  onToggleKeyframe: () => void;
+  onDeleteKeyframe: (segId: string, kfId: string) => void;
   onClose: () => void;
 }
 
 const FPS = 24;
+const TRACK_HEADER_W = 118;
 
 function formatTimeAndFrame(t: number): { tc: string; frame: number } {
   const safe = Math.max(0, t);
@@ -65,19 +87,18 @@ const SharpBtn: React.FC<
       display: 'inline-flex',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 5,
-      height: 26,
-      padding: '0 9px',
+      gap: 4,
+      height: 24,
+      padding: '0 8px',
       borderRadius: 4,
       border: active ? '1px solid #df1b2f' : '1px solid rgba(148, 163, 184, 0.36)',
-      background: active ? '#df1b2f' : 'rgba(255, 255, 255, 0.78)',
+      background: active ? '#df1b2f' : 'rgba(255, 255, 255, 0.8)',
       color: active ? '#ffffff' : danger ? '#c8192b' : '#151922',
-      fontSize: 11.5,
+      fontSize: 11,
       fontWeight: 560,
-      letterSpacing: '-0.01em',
       cursor: disabled ? 'not-allowed' : 'pointer',
       opacity: disabled ? 0.38 : 1,
-      transition: 'background 140ms ease, border-color 140ms ease',
+      whiteSpace: 'nowrap',
       ...style,
     }}
     {...rest}
@@ -87,18 +108,21 @@ const SharpBtn: React.FC<
 );
 
 export const TimelineTrack: React.FC<TimelineTrackProps> = ({
+  tracks,
   videoSegments,
   audioSegments,
   selectedSegId,
   selectedAudioId,
   playheadTime,
   totalDuration,
-  sourceTotalDuration,
   isPlaying,
   canUndo,
   canRedo,
   onUndo,
   onRedo,
+  onAddTrack,
+  onToggleTrackVisible,
+  onToggleTrackMuted,
   onSelectVideoSeg,
   onSelectAudioSeg,
   onSeek,
@@ -107,22 +131,28 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
   onDetachAudio,
   onToggleMuteSelected,
   onDeleteSelected,
-  onReorderVideoSegments,
+  onReorderMainSegments,
+  onMoveOverlaySegment,
+  onTrimVideoSegment,
+  onUpdateVideoSegment,
   onMoveAudioSegment,
+  onTrimAudioSegment,
+  onUpdateAudioSegment,
+  onDuplicateToSubTrack,
+  onToggleKeyframe,
+  onDeleteKeyframe,
   onClose,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [containerWidth, setContainerWidth] = useState<number>(780);
+  const [containerWidth, setContainerWidth] = useState<number>(700);
   const [zoomFactor, setZoomFactor] = useState<number>(1);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
 
-  // Measure actual timeline width so clips always fill 100% width with ZERO blank tail
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const measure = () => {
-      const w = Math.max(320, el.clientWidth - 16);
-      setContainerWidth(w);
+      setContainerWidth(Math.max(280, el.clientWidth - 12));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -139,11 +169,14 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
   const isSelectedMuted = selectedVideo ? selectedVideo.muted : selectedAudio?.muted ?? false;
   const { tc, frame } = formatTimeAndFrame(playheadTime);
 
+  const mainTrack = tracks.find((t) => t.kind === 'video' && t.isMain) ?? tracks[0];
+  const mainSegments = videoSegments.filter((s) => s.trackId === mainTrack?.id);
+
   const seekFromClientX = (clientX: number) => {
     const el = scrollRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const x = clientX - rect.left + el.scrollLeft - 8;
+    const x = clientX - rect.left + el.scrollLeft - 4;
     const raw = Math.max(0, Math.min(safeDuration, x / pxPerSec));
     const snapped = pxPerSec >= 120 ? Math.round(raw * FPS) / FPS : raw;
     onSeek(snapped);
@@ -186,57 +219,46 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
       exit={{ opacity: 0, y: 10 }}
       transition={{ duration: 0.16 }}
       style={{
-        background: 'rgba(245, 248, 252, 0.88)',
+        flexShrink: 0,
+        background: 'rgba(245, 248, 252, 0.90)',
         backdropFilter: 'blur(24px)',
-        border: '1px solid rgba(255, 255, 255, 0.92)',
+        border: '1px solid rgba(255, 255, 255, 0.94)',
         boxShadow: '0 14px 36px -12px rgba(15, 23, 42, 0.16)',
         borderRadius: 8,
-        padding: '8px 12px 10px',
+        padding: '7px 10px 8px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 7,
+        gap: 6,
       }}
     >
-      {/* Crisp Minimalist Editing Toolbar (No manual zoom slider/buttons!) */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <SharpBtn onClick={onUndo} disabled={!canUndo} title="撤销 (Ctrl+Z)">
-            <Undo2 size={12} />
-            <span>撤销</span>
-          </SharpBtn>
-          <SharpBtn onClick={onRedo} disabled={!canRedo} title="重做 (Ctrl+Shift+Z)">
-            <Redo2 size={12} />
-            <span>重做</span>
-          </SharpBtn>
-
-          <span style={{ width: 1, height: 16, background: 'rgba(148,163,184,0.32)', margin: '0 2px' }} />
+      {/* Row 1: Primary Timeline Toolbar */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <SharpBtn onClick={onUndo} disabled={!canUndo} title="撤销 (Ctrl+Z)"><Undo2 size={11.5} /></SharpBtn>
+          <SharpBtn onClick={onRedo} disabled={!canRedo} title="重做 (Ctrl+Shift+Z)"><Redo2 size={11.5} /></SharpBtn>
 
           <SharpBtn active={isPlaying} onClick={onTogglePlay} disabled={videoSegments.length === 0}>
-            {isPlaying ? <Pause size={12} /> : <Play size={12} />}
-            <span>{isPlaying ? '暂停' : '播放'}</span>
+            {isPlaying ? <Pause size={11.5} /> : <Play size={11.5} />}
           </SharpBtn>
-
-          <SharpBtn onClick={() => stepFrame(-1)} disabled={videoSegments.length === 0} title="后退 1 帧 (←)">
-            <ChevronLeft size={12} />
-            <span>-1帧</span>
+          <SharpBtn onClick={() => stepFrame(-1)} disabled={videoSegments.length === 0} title="-1 帧">
+            <ChevronLeft size={11.5} />
           </SharpBtn>
-          <SharpBtn onClick={() => stepFrame(1)} disabled={videoSegments.length === 0} title="前进 1 帧 (→)">
-            <span>+1帧</span>
-            <ChevronRight size={12} />
+          <SharpBtn onClick={() => stepFrame(1)} disabled={videoSegments.length === 0} title="+1 帧">
+            <ChevronRight size={11.5} />
           </SharpBtn>
 
           <div
             className="tabular-nums"
             style={{
-              height: 26,
-              padding: '0 9px',
+              height: 24,
+              padding: '0 7px',
               borderRadius: 4,
               border: '1px solid rgba(148,163,184,0.28)',
-              background: 'rgba(255,255,255,0.68)',
+              background: 'rgba(255,255,255,0.72)',
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 6,
-              fontSize: 11,
+              gap: 5,
+              fontSize: 10.5,
               fontFamily: 'var(--font-mono)',
               fontWeight: 600,
             }}
@@ -245,93 +267,229 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
             <span style={{ color: '#df1b2f' }}>#{frame}F</span>
           </div>
 
-          <span style={{ width: 1, height: 16, background: 'rgba(148,163,184,0.32)', margin: '0 2px' }} />
-
-          <SharpBtn onClick={onSplitAtPlayhead} disabled={videoSegments.length === 0} title="在当前帧切割">
-            <Scissors size={12} color="#df1b2f" />
-            <span>切割</span>
-          </SharpBtn>
-
-          <SharpBtn
-            onClick={onDetachAudio}
-            disabled={!selectedVideo || selectedVideo.audioDetached}
-            title="分离视频声音到独立音频轨"
-          >
-            <Music2 size={12} />
-            <span>分离音频</span>
-          </SharpBtn>
-
+          <SharpBtn onClick={onSplitAtPlayhead} disabled={videoSegments.length === 0}><Scissors size={11.5} color="#df1b2f" /><span>切割</span></SharpBtn>
+          <SharpBtn onClick={onDetachAudio} disabled={!selectedVideo || selectedVideo.audioDetached}><Music2 size={11.5} /><span>分离音频</span></SharpBtn>
           <SharpBtn onClick={onToggleMuteSelected} disabled={!selectedVideo && !selectedAudio}>
-            {isSelectedMuted ? <VolumeX size={12} color="#df1b2f" /> : <Volume2 size={12} />}
-            <span>{isSelectedMuted ? '取消静音' : '静音'}</span>
+            {isSelectedMuted ? <VolumeX size={11.5} color="#df1b2f" /> : <Volume2 size={11.5} />}
           </SharpBtn>
-
-          <SharpBtn danger onClick={onDeleteSelected} disabled={(!selectedVideo || videoSegments.length <= 1) && !selectedAudio}>
-            <Trash2 size={12} />
-            <span>删除</span>
+          <SharpBtn onClick={onToggleKeyframe} disabled={!selectedVideo} title="在当前时间打/更新调色关键帧 (曝光/饱和/蒙版)">
+            <Diamond size={11} color="#df1b2f" /><span>关键帧</span>
+          </SharpBtn>
+          <SharpBtn danger onClick={onDeleteSelected} disabled={(!selectedVideo || mainSegments.length <= 1) && !selectedAudio}>
+            <Trash2 size={11.5} />
           </SharpBtn>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          {selectedVideo && (
-            <span
-              style={{
-                fontSize: 11,
-                color: '#4a5565',
-                padding: '0 8px',
-                height: 24,
-                borderRadius: 4,
-                background: 'rgba(223,27,47,0.08)',
-                border: '1px solid rgba(223,27,47,0.2)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-              }}
-            >
-              独立调色段：<strong>{selectedVideo.nodes.length} 节点</strong>
-            </span>
-          )}
-          <span style={{ fontSize: 10.5, color: '#64748b' }}>
-            滚轮直接缩放轨道{zoomFactor > 1.05 ? ` (${zoomFactor.toFixed(1)}x · 双击标尺复位)` : ''}
-          </span>
-          <SharpBtn onClick={onClose} style={{ padding: '0 6px' }} title="收起轨道">
-            <X size={12} />
-          </SharpBtn>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <SharpBtn onClick={() => onAddTrack('video')} title="新建副视频轨"><Plus size={11} /><span>副视频轨</span></SharpBtn>
+          <SharpBtn onClick={() => onAddTrack('audio')} title="新建副音频轨"><Plus size={11} /><span>音频轨</span></SharpBtn>
+          <SharpBtn onClick={onClose} style={{ padding: '0 6px' }} title="收起轨道"><X size={11.5} /></SharpBtn>
         </div>
       </div>
 
-      {/* Auto-Fit Frame-Scrubbable Multi-Track Lane */}
+      {/* Row 2: Contextual Segment Inspector (Speed / Volume / Fade / Transition) */}
+      {(selectedVideo || selectedAudio) && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+            padding: '4px 8px',
+            borderRadius: 4,
+            background: 'rgba(255,255,255,0.65)',
+            border: '1px solid rgba(148,163,184,0.24)',
+            fontSize: 10.5,
+          }}
+        >
+          {selectedVideo && (
+            <>
+              <span style={{ fontWeight: 700, color: '#df1b2f' }}>片段：{selectedVideo.name}</span>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>倍速</span>
+                <select
+                  value={selectedVideo.playbackRate}
+                  onChange={(e) => onUpdateVideoSegment(selectedVideo.id, { playbackRate: parseFloat(e.target.value) })}
+                  style={{ height: 22, borderRadius: 3, border: '1px solid rgba(148,163,184,0.4)', fontSize: 10.5, padding: '0 4px' }}
+                >
+                  {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((r) => (
+                    <option key={r} value={r}>{r}x</option>
+                  ))}
+                </select>
+              </label>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>片头转场</span>
+                <select
+                  value={selectedVideo.transitionIn.kind}
+                  onChange={(e) =>
+                    onUpdateVideoSegment(selectedVideo.id, {
+                      transitionIn: { ...selectedVideo.transitionIn, kind: e.target.value as TransitionKind },
+                    })
+                  }
+                  style={{ height: 22, borderRadius: 3, border: '1px solid rgba(148,163,184,0.4)', fontSize: 10.5, padding: '0 4px' }}
+                >
+                  <option value="none">无转场</option>
+                  <option value="dissolve">叠化 Dissolve</option>
+                  <option value="dipBlack">闪黑 Dip Black</option>
+                  <option value="dipWhite">闪白 Dip White</option>
+                </select>
+              </label>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>音量 {Math.round(selectedVideo.volume * 100)}%</span>
+                <input
+                  type="range" min={0} max={2} step={0.05} value={selectedVideo.volume}
+                  onChange={(e) => onUpdateVideoSegment(selectedVideo.id, { volume: parseFloat(e.target.value) })}
+                  style={{ width: 58, accentColor: '#df1b2f' }}
+                />
+              </label>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>淡入 {selectedVideo.fadeInSec.toFixed(1)}s</span>
+                <input
+                  type="range" min={0} max={2} step={0.1} value={selectedVideo.fadeInSec}
+                  onChange={(e) => onUpdateVideoSegment(selectedVideo.id, { fadeInSec: parseFloat(e.target.value) })}
+                  style={{ width: 46, accentColor: '#df1b2f' }}
+                />
+              </label>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>淡出 {selectedVideo.fadeOutSec.toFixed(1)}s</span>
+                <input
+                  type="range" min={0} max={2} step={0.1} value={selectedVideo.fadeOutSec}
+                  onChange={(e) => onUpdateVideoSegment(selectedVideo.id, { fadeOutSec: parseFloat(e.target.value) })}
+                  style={{ width: 46, accentColor: '#df1b2f' }}
+                />
+              </label>
+            </>
+          )}
+
+          {selectedAudio && (
+            <>
+              <span style={{ fontWeight: 700, color: '#df1b2f' }}>音轨：{selectedAudio.name}</span>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>音量 {Math.round(selectedAudio.volume * 100)}%</span>
+                <input
+                  type="range" min={0} max={2} step={0.05} value={selectedAudio.volume}
+                  onChange={(e) => onUpdateAudioSegment(selectedAudio.id, { volume: parseFloat(e.target.value) })}
+                  style={{ width: 68, accentColor: '#df1b2f' }}
+                />
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>淡入 {selectedAudio.fadeInSec.toFixed(1)}s</span>
+                <input
+                  type="range" min={0} max={3} step={0.1} value={selectedAudio.fadeInSec}
+                  onChange={(e) => onUpdateAudioSegment(selectedAudio.id, { fadeInSec: parseFloat(e.target.value) })}
+                  style={{ width: 54, accentColor: '#df1b2f' }}
+                />
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>淡出 {selectedAudio.fadeOutSec.toFixed(1)}s</span>
+                <input
+                  type="range" min={0} max={3} step={0.1} value={selectedAudio.fadeOutSec}
+                  onChange={(e) => onUpdateAudioSegment(selectedAudio.id, { fadeOutSec: parseFloat(e.target.value) })}
+                  style={{ width: 54, accentColor: '#df1b2f' }}
+                />
+              </label>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Row 3: Fixed Max-Height Multi-Track Body (Scrolls vertically when many tracks exist -> NEVER squishes video!) */}
       <div
-        ref={scrollRef}
-        onWheel={(e) => {
-          e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.2 : 0.83;
-          setZoomFactor((z) => Math.max(1, Math.min(14, Number((z * factor).toFixed(2)))));
-        }}
         style={{
-          position: 'relative',
-          overflowX: zoomFactor > 1.01 ? 'auto' : 'hidden',
+          display: 'flex',
+          maxHeight: 165,
+          overflowY: 'auto',
           borderRadius: 5,
           background: '#e5ebf2',
-          border: '1px solid rgba(148, 163, 184, 0.32)',
-          padding: '24px 8px 8px',
+          border: '1px solid rgba(148, 163, 184, 0.34)',
         }}
       >
-        {videoSegments.length === 0 ? (
-          <div
-            style={{
-              height: 76,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 11.5,
-              color: '#64748b',
-            }}
-          >
-            暂无视频片段，请先导入视频文件
-          </div>
-        ) : (
-          <div style={{ position: 'relative', width: trackWidth, display: 'flex', flexDirection: 'column', gap: 5 }}>
+        {/* Left Fixed Track Headers */}
+        <div
+          style={{
+            width: TRACK_HEADER_W,
+            flexShrink: 0,
+            paddingTop: 22,
+            borderRight: '1px solid rgba(148,163,184,0.35)',
+            background: 'rgba(241, 245, 249, 0.92)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            paddingBottom: 6,
+          }}
+        >
+          {tracks.map((tr) => (
+            <div
+              key={tr.id}
+              style={{
+                height: tr.kind === 'video' ? 48 : 30,
+                padding: '0 6px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                borderBottom: '1px solid rgba(148,163,184,0.18)',
+                fontSize: 10.5,
+                fontWeight: 650,
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {tr.name}
+              </span>
+              <div style={{ display: 'flex', gap: 3 }}>
+                {tr.kind === 'video' && (
+                  <>
+                    {!tr.isMain && (
+                      <button
+                        onClick={() => onDuplicateToSubTrack(tr.id)}
+                        title="复制当前片段到此副轨道"
+                        style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#475569', padding: 1 }}
+                      >
+                        <Plus size={11} />
+                      </button>
+                    )}
+                    <button
+                      onClick={() => onToggleTrackVisible(tr.id)}
+                      title={tr.visible ? '隐藏该轨道画面' : '显示该轨道画面'}
+                      style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: tr.visible ? '#151922' : '#94a3b8', padding: 1 }}
+                    >
+                      {tr.visible ? <Eye size={11.5} /> : <EyeOff size={11.5} />}
+                    </button>
+                  </>
+                )}
+                <button
+                  onClick={() => onToggleTrackMuted(tr.id)}
+                  title={tr.muted ? '取消轨道静音' : '静音该轨道'}
+                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: tr.muted ? '#df1b2f' : '#475569', padding: 1 }}
+                >
+                  {tr.muted ? <VolumeX size={11.5} /> : <Volume2 size={11.5} />}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Right Horizontal Scrollable Multi-Track Canvas */}
+        <div
+          ref={scrollRef}
+          onWheel={(e) => {
+            if (e.ctrlKey || Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              e.preventDefault();
+              const factor = e.deltaY < 0 ? 1.2 : 0.83;
+              setZoomFactor((z) => Math.max(1, Math.min(14, Number((z * factor).toFixed(2)))));
+            }
+          }}
+          style={{
+            flex: 1,
+            position: 'relative',
+            overflowX: zoomFactor > 1.01 ? 'auto' : 'hidden',
+            padding: '22px 6px 6px',
+          }}
+        >
+          <div style={{ position: 'relative', width: trackWidth, display: 'flex', flexDirection: 'column', gap: 4 }}>
             {/* Precision Frame Ruler */}
             <div
               onDoubleClick={() => setZoomFactor(1)}
@@ -343,7 +501,7 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                 const el = scrollRef.current;
                 if (el) {
                   const rect = el.getBoundingClientRect();
-                  const x = e.clientX - rect.left + el.scrollLeft - 8;
+                  const x = e.clientX - rect.left + el.scrollLeft - 4;
                   setHoverTime(Math.max(0, Math.min(safeDuration, x / pxPerSec)));
                 }
                 if (e.buttons === 1) seekFromClientX(e.clientX);
@@ -351,10 +509,10 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
               onPointerLeave={() => setHoverTime(null)}
               style={{
                 position: 'absolute',
-                top: -24,
+                top: -22,
                 left: 0,
                 right: 0,
-                height: 22,
+                height: 20,
                 cursor: 'ew-resize',
                 borderBottom: '1px solid rgba(100,116,139,0.28)',
                 background: 'rgba(255,255,255,0.48)',
@@ -367,9 +525,9 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                     position: 'absolute',
                     left: tk.x,
                     bottom: 0,
-                    height: tk.major ? 9 : 4,
+                    height: tk.major ? 8 : 4,
                     borderLeft: tk.major ? '1px solid rgba(71,85,105,0.55)' : '1px solid rgba(148,163,184,0.5)',
-                    fontSize: 9.5,
+                    fontSize: 9,
                     fontFamily: 'var(--font-mono)',
                     color: '#475569',
                     paddingLeft: 3,
@@ -380,18 +538,17 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
                   {tk.label}
                 </div>
               ))}
-
               {hoverTime !== null && (
                 <div
                   style={{
                     position: 'absolute',
-                    left: Math.min(trackWidth - 42, hoverTime * pxPerSec + 4),
+                    left: Math.min(trackWidth - 38, hoverTime * pxPerSec + 4),
                     top: 2,
-                    padding: '1px 5px',
-                    borderRadius: 3,
+                    padding: '1px 4px',
+                    borderRadius: 2,
                     background: '#11151c',
                     color: '#fff',
-                    fontSize: 9.5,
+                    fontSize: 9,
                     fontFamily: 'var(--font-mono)',
                     pointerEvents: 'none',
                   }}
@@ -401,225 +558,323 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
               )}
             </div>
 
-            {/* Main Video Track (Fills 100% track width seamlessly!) */}
-            <Reorder.Group
-              axis="x"
-              values={videoSegments}
-              onReorder={onReorderVideoSegments}
-              style={{
-                listStyle: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                width: trackWidth,
-                minHeight: 52,
-              }}
-            >
-              {videoSegments.map((seg, segIdx) => {
-                const dur = Math.max(0.2, seg.sourceOut - seg.sourceIn);
-                const segW = Math.max(40, (dur / safeDuration) * trackWidth - (segIdx < videoSegments.length - 1 ? 2 : 0));
-                const isSel = seg.id === selectedSegId;
-
-                const thumbs = seg.thumbnails ?? [];
-                const thumbSlices: string[] = [];
-                if (thumbs.length > 0) {
-                  const count = Math.max(2, Math.min(20, Math.floor(segW / 48)));
-                  for (let k = 0; k < count; k++) {
-                    const tPos = seg.sourceIn + ((k + 0.5) / count) * dur;
-                    const ratio = Math.max(0, Math.min(0.999, tPos / Math.max(0.5, sourceTotalDuration)));
-                    const tIdx = Math.min(thumbs.length - 1, Math.floor(ratio * thumbs.length));
-                    thumbSlices.push(thumbs[tIdx]);
-                  }
-                }
-
+            {/* Render Each Track */}
+            {tracks.map((tr) => {
+              if (tr.kind === 'video' && tr.isMain) {
                 return (
-                  <Reorder.Item
-                    key={seg.id}
-                    value={seg}
-                    onClick={() => {
-                      onSelectVideoSeg(seg.id);
-                      let segStart = 0;
-                      for (let i = 0; i < segIdx; i++) {
-                        segStart += Math.max(0.2, videoSegments[i].sourceOut - videoSegments[i].sourceIn);
-                      }
-                      if (playheadTime < segStart || playheadTime > segStart + dur) {
-                        onSeek(segStart + 0.02);
-                      }
-                    }}
-                    style={{
-                      position: 'relative',
-                      width: segW,
-                      marginRight: segIdx < videoSegments.length - 1 ? 2 : 0,
-                      height: 52,
-                      borderRadius: 4,
-                      background: '#161b22',
-                      border: isSel ? '2px solid #df1b2f' : '1px solid rgba(15, 23, 42, 0.28)',
-                      color: '#fff',
-                      cursor: 'grab',
-                      overflow: 'hidden',
-                      flexShrink: 0,
-                      display: 'flex',
-                    }}
+                  <Reorder.Group
+                    key={tr.id}
+                    axis="x"
+                    values={mainSegments}
+                    onReorder={onReorderMainSegments}
+                    style={{ listStyle: 'none', display: 'flex', alignItems: 'center', width: trackWidth, height: 48, opacity: tr.visible ? 1 : 0.45 }}
                   >
-                    {thumbSlices.length > 0 && (
-                      <div style={{ position: 'absolute', inset: 0, display: 'flex' }}>
-                        {thumbSlices.map((src, ti) => (
-                          <img
-                            key={ti}
-                            src={src}
-                            alt=""
-                            draggable={false}
-                            style={{
-                              flex: 1,
-                              height: '100%',
-                              objectFit: 'cover',
-                              borderRight: '1px solid rgba(0,0,0,0.25)',
-                            }}
-                          />
-                        ))}
-                      </div>
-                    )}
-
-                    <div
-                      style={{
-                        position: 'relative',
-                        zIndex: 2,
-                        width: '100%',
-                        padding: '3px 6px',
-                        background: 'linear-gradient(180deg, rgba(10,14,20,0.72) 0%, transparent 55%, rgba(10,14,20,0.75) 100%)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                        <span style={{ fontSize: 10, fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          #{segIdx + 1} {seg.name}
-                        </span>
-                        <span
+                    {mainSegments.map((seg, segIdx) => {
+                      const dur = getSegmentTimelineDuration(seg);
+                      const segW = Math.max(38, (dur / safeDuration) * trackWidth - (segIdx < mainSegments.length - 1 ? 2 : 0));
+                      const isSel = seg.id === selectedSegId;
+                      return (
+                        <Reorder.Item
+                          key={seg.id}
+                          value={seg}
+                          onClick={() => onSelectVideoSeg(seg.id)}
                           style={{
-                            fontSize: 9,
-                            fontFamily: 'var(--font-mono)',
-                            padding: '1px 4px',
-                            borderRadius: 2,
-                            background: 'rgba(223, 27, 47, 0.88)',
+                            position: 'relative',
+                            width: segW,
+                            marginRight: segIdx < mainSegments.length - 1 ? 2 : 0,
+                            height: 48,
+                            borderRadius: 4,
+                            background: '#161b22',
+                            border: isSel ? '2px solid #df1b2f' : '1px solid rgba(15,23,42,0.28)',
+                            color: '#fff',
+                            cursor: 'grab',
+                            overflow: 'hidden',
                             flexShrink: 0,
                           }}
                         >
-                          {seg.nodes.length}调色层
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, fontFamily: 'var(--font-mono)', opacity: 0.92 }}>
-                        <span>{dur.toFixed(2)}s ({Math.round(dur * FPS)}F)</span>
-                        <span>{seg.audioDetached ? '已拆音轨' : seg.muted ? '静音' : '音画同步'}</span>
-                      </div>
-                    </div>
-                  </Reorder.Item>
+                          {/* Filmstrip */}
+                          {seg.thumbnails && seg.thumbnails.length > 0 && (
+                            <div style={{ position: 'absolute', inset: 0, display: 'flex' }}>
+                              {seg.thumbnails.slice(0, Math.max(2, Math.floor(segW / 44))).map((src, ti) => (
+                                <img key={ti} src={src} alt="" draggable={false} style={{ flex: 1, height: '100%', objectFit: 'cover', borderRight: '1px solid rgba(0,0,0,0.22)' }} />
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Left Trim Handle */}
+                          <div
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              const sx = e.clientX;
+                              const origIn = seg.sourceIn;
+                              const onMove = (ev: PointerEvent) => {
+                                const dt = ((ev.clientX - sx) / pxPerSec) * seg.playbackRate;
+                                const nextIn = Math.max(0, Math.min(seg.sourceOut - 0.25, origIn + dt));
+                                onTrimVideoSegment(seg.id, Number(nextIn.toFixed(3)), seg.sourceOut);
+                              };
+                              const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                              window.addEventListener('pointermove', onMove);
+                              window.addEventListener('pointerup', onUp);
+                            }}
+                            title="向右拖动裁剪片头"
+                            style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 6, background: 'rgba(255,255,255,0.45)', cursor: 'ew-resize', zIndex: 5 }}
+                          />
+
+                          {/* Right Trim Handle */}
+                          <div
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              const sx = e.clientX;
+                              const origOut = seg.sourceOut;
+                              const onMove = (ev: PointerEvent) => {
+                                const dt = ((ev.clientX - sx) / pxPerSec) * seg.playbackRate;
+                                const nextOut = Math.min(seg.maxSourceDuration, Math.max(seg.sourceIn + 0.25, origOut + dt));
+                                onTrimVideoSegment(seg.id, seg.sourceIn, Number(nextOut.toFixed(3)));
+                              };
+                              const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                              window.addEventListener('pointermove', onMove);
+                              window.addEventListener('pointerup', onUp);
+                            }}
+                            title="向左拖动裁剪片尾"
+                            style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 6, background: 'rgba(255,255,255,0.45)', cursor: 'ew-resize', zIndex: 5 }}
+                          />
+
+                          {/* Keyframe Diamonds */}
+                          {seg.keyframes.map((kf) => (
+                            <button
+                              key={kf.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteKeyframe(seg.id, kf.id);
+                              }}
+                              title={`关键帧 @ ${kf.timeOffset.toFixed(2)}s（点击删除）`}
+                              style={{
+                                position: 'absolute',
+                                left: Math.max(6, Math.min(segW - 10, (kf.timeOffset / dur) * segW)),
+                                bottom: 3,
+                                width: 8,
+                                height: 8,
+                                background: '#ffcf33',
+                                border: '1px solid #111',
+                                transform: 'rotate(45deg)',
+                                cursor: 'pointer',
+                                zIndex: 6,
+                              }}
+                            />
+                          ))}
+
+                          <div style={{ position: 'relative', zIndex: 2, padding: '2px 8px', background: 'linear-gradient(180deg, rgba(10,14,20,0.72), transparent)', display: 'flex', justifyContent: 'space-between', fontSize: 9.5 }}>
+                            <span style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              #{segIdx + 1} {seg.name} {seg.playbackRate !== 1 ? `(${seg.playbackRate}x)` : ''}
+                            </span>
+                            {seg.transitionIn.kind !== 'none' && (
+                              <span style={{ background: '#df1b2f', padding: '0 4px', borderRadius: 2 }}>{seg.transitionIn.kind}</span>
+                            )}
+                          </div>
+                        </Reorder.Item>
+                      );
+                    })}
+                  </Reorder.Group>
                 );
-              })}
-            </Reorder.Group>
+              }
 
-            {/* Detached Audio Track */}
-            <div
-              style={{
-                position: 'relative',
-                width: trackWidth,
-                height: 28,
-                borderRadius: 4,
-                background: 'rgba(255, 255, 255, 0.54)',
-                border: '1px solid rgba(148, 163, 184, 0.28)',
-              }}
-            >
-              {audioSegments.length === 0 && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: 8,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    fontSize: 10,
-                    color: '#64748b',
-                  }}
-                >
-                  独立音频轨（选中视频片段后点击「分离音频」）
-                </span>
-              )}
-
-              {audioSegments.map((aud) => {
-                const dur = Math.max(0.2, aud.sourceOut - aud.sourceIn);
-                const w = Math.max(40, (dur / safeDuration) * trackWidth);
-                const left = Math.min(trackWidth - w, aud.timelineStart * pxPerSec);
-                const isSel = aud.id === selectedAudioId;
-
+              if (tr.kind === 'video') {
+                const subSegs = videoSegments.filter((s) => s.trackId === tr.id);
                 return (
                   <div
-                    key={aud.id}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      onSelectAudioSeg(aud.id);
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      const startX = e.clientX;
-                      const origStart = aud.timelineStart;
-                      const onMove = (ev: PointerEvent) => {
-                        const next = Math.max(0, origStart + (ev.clientX - startX) / pxPerSec);
-                        onMoveAudioSegment(aud.id, Number(next.toFixed(2)));
-                      };
-                      const onUp = () => {
-                        window.removeEventListener('pointermove', onMove);
-                        window.removeEventListener('pointerup', onUp);
-                      };
-                      window.addEventListener('pointermove', onMove);
-                      window.addEventListener('pointerup', onUp);
-                    }}
+                    key={tr.id}
                     style={{
-                      position: 'absolute',
-                      left,
-                      top: 2,
-                      width: w,
-                      height: 22,
-                      borderRadius: 3,
-                      padding: '0 7px',
-                      background: aud.muted ? '#94a3b8' : '#1e293b',
-                      border: isSel ? '1.5px solid #df1b2f' : '1px solid rgba(255,255,255,0.45)',
-                      color: '#fff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                      cursor: 'ew-resize',
-                      overflow: 'hidden',
+                      position: 'relative',
+                      width: trackWidth,
+                      height: 48,
+                      borderRadius: 4,
+                      background: 'rgba(255,255,255,0.42)',
+                      border: '1px dashed rgba(148,163,184,0.35)',
+                      opacity: tr.visible ? 1 : 0.4,
                     }}
                   >
-                    <span style={{ fontSize: 10, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      ♪ {aud.name}
-                    </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 1.5, height: 12 }}>
-                      {aud.waveform.slice(0, 16).map((v, i) => (
-                        <span
-                          key={i}
-                          style={{
-                            width: 2,
-                            height: `${Math.max(25, v * 100)}%`,
-                            background: aud.muted ? 'rgba(255,255,255,0.5)' : '#df1b2f',
+                    {subSegs.length === 0 && (
+                      <span style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#64748b' }}>
+                        副视频轨（点左侧 + 号将当前画面叠加到此层）
+                      </span>
+                    )}
+                    {subSegs.map((seg) => {
+                      const dur = getSegmentTimelineDuration(seg);
+                      const segW = Math.max(42, (dur / safeDuration) * trackWidth);
+                      const left = Math.min(trackWidth - segW, seg.timelineStart * pxPerSec);
+                      const isSel = seg.id === selectedSegId;
+                      return (
+                        <div
+                          key={seg.id}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            onSelectVideoSeg(seg.id);
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            const sx = e.clientX;
+                            const origStart = seg.timelineStart;
+                            const onMove = (ev: PointerEvent) => {
+                              const nextStart = Math.max(0, origStart + (ev.clientX - sx) / pxPerSec);
+                              onMoveOverlaySegment(seg.id, Number(nextStart.toFixed(2)));
+                            };
+                            const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                            window.addEventListener('pointermove', onMove);
+                            window.addEventListener('pointerup', onUp);
                           }}
-                        />
-                      ))}
-                    </div>
+                          style={{
+                            position: 'absolute',
+                            left,
+                            top: 2,
+                            width: segW,
+                            height: 44,
+                            borderRadius: 4,
+                            background: '#27303f',
+                            border: isSel ? '2px solid #df1b2f' : '1px solid rgba(255,255,255,0.55)',
+                            color: '#fff',
+                            cursor: 'ew-resize',
+                            overflow: 'hidden',
+                            padding: '2px 8px',
+                            fontSize: 10,
+                          }}
+                        >
+                          <div style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{seg.name}</div>
+                          <div style={{ fontSize: 9, opacity: 0.8 }}>{dur.toFixed(1)}s · {seg.playbackRate}x</div>
+                        </div>
+                      );
+                    })}
                   </div>
                 );
-              })}
-            </div>
+              }
 
-            {/* Sharp Precision Playhead Needle */}
+              // Audio Track
+              const trackAudios = audioSegments.filter((a) => a.trackId === tr.id);
+              return (
+                <div
+                  key={tr.id}
+                  style={{
+                    position: 'relative',
+                    width: trackWidth,
+                    height: 30,
+                    borderRadius: 4,
+                    background: 'rgba(255,255,255,0.52)',
+                    border: '1px solid rgba(148,163,184,0.28)',
+                    opacity: tr.muted ? 0.45 : 1,
+                  }}
+                >
+                  {trackAudios.length === 0 && (
+                    <span style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#64748b' }}>
+                      {tr.name}（点击「分离音频」拆出音轨）
+                    </span>
+                  )}
+                  {trackAudios.map((aud) => {
+                    const dur = Math.max(0.2, (aud.sourceOut - aud.sourceIn) / Math.max(0.25, aud.playbackRate));
+                    const w = Math.max(40, (dur / safeDuration) * trackWidth);
+                    const left = Math.min(trackWidth - w, aud.timelineStart * pxPerSec);
+                    const isSel = aud.id === selectedAudioId;
+                    const fadeInPct = Math.min(45, (aud.fadeInSec / dur) * 100);
+                    const fadeOutPct = Math.min(45, (aud.fadeOutSec / dur) * 100);
+                    return (
+                      <div
+                        key={aud.id}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          onSelectAudioSeg(aud.id);
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          const sx = e.clientX;
+                          const origStart = aud.timelineStart;
+                          const onMove = (ev: PointerEvent) => {
+                            onMoveAudioSegment(aud.id, Math.max(0, Number((origStart + (ev.clientX - sx) / pxPerSec).toFixed(2))));
+                          };
+                          const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                          window.addEventListener('pointermove', onMove);
+                          window.addEventListener('pointerup', onUp);
+                        }}
+                        style={{
+                          position: 'absolute',
+                          left,
+                          top: 2,
+                          width: w,
+                          height: 24,
+                          borderRadius: 3,
+                          padding: '0 8px',
+                          background: aud.muted ? '#94a3b8' : '#1e293b',
+                          border: isSel ? '1.5px solid #df1b2f' : '1px solid rgba(255,255,255,0.45)',
+                          color: '#fff',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          cursor: 'ew-resize',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {/* Fade In / Out Envelope SVG */}
+                        {(fadeInPct > 0 || fadeOutPct > 0) && (
+                          <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+                            <polygon
+                              points={`0,100 ${fadeInPct},0 ${100 - fadeOutPct},0 100,100`}
+                              fill="rgba(223, 27, 47, 0.25)"
+                            />
+                          </svg>
+                        )}
+                        {/* Left/Right Trim */}
+                        <div
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            const sx = e.clientX;
+                            const origIn = aud.sourceIn;
+                            const origStart = aud.timelineStart;
+                            const onMove = (ev: PointerEvent) => {
+                              const dt = (ev.clientX - sx) / pxPerSec;
+                              const nextIn = Math.max(0, Math.min(aud.sourceOut - 0.25, origIn + dt));
+                              onTrimAudioSegment(aud.id, Number(nextIn.toFixed(3)), aud.sourceOut, Math.max(0, origStart + (nextIn - origIn)));
+                            };
+                            const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                            window.addEventListener('pointermove', onMove);
+                            window.addEventListener('pointerup', onUp);
+                          }}
+                          style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 5, background: 'rgba(255,255,255,0.4)', cursor: 'ew-resize' }}
+                        />
+                        <div
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            const sx = e.clientX;
+                            const origOut = aud.sourceOut;
+                            const onMove = (ev: PointerEvent) => {
+                              const dt = (ev.clientX - sx) / pxPerSec;
+                              const nextOut = Math.min(aud.maxSourceDuration, Math.max(aud.sourceIn + 0.25, origOut + dt));
+                              onTrimAudioSegment(aud.id, aud.sourceIn, Number(nextOut.toFixed(3)), aud.timelineStart);
+                            };
+                            const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+                            window.addEventListener('pointermove', onMove);
+                            window.addEventListener('pointerup', onUp);
+                          }}
+                          style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 5, background: 'rgba(255,255,255,0.4)', cursor: 'ew-resize' }}
+                        />
+
+                        <span style={{ position: 'relative', zIndex: 2, fontSize: 10, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          ♪ {aud.name} ({Math.round(aud.volume * 100)}%)
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+
+            {/* Playhead Needle */}
             <div
               style={{
                 position: 'absolute',
-                top: -24,
+                top: -22,
                 bottom: 0,
                 left: Math.min(trackWidth - 2, playheadTime * pxPerSec),
                 width: 1.5,
                 background: '#df1b2f',
                 pointerEvents: 'none',
-                zIndex: 12,
+                zIndex: 14,
               }}
             >
               <div
@@ -635,7 +890,7 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
               />
             </div>
           </div>
-        )}
+        </div>
       </div>
     </motion.section>
   );
