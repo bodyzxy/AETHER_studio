@@ -1,144 +1,121 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Pause, SkipBack, SkipForward } from 'lucide-react';
+import { Play, Pause, SkipBack, Image as ImageIcon } from 'lucide-react';
 import { GpuGradingRenderer, type ActiveBackend, type ScopeTelemetry } from '../engine/webgpuPipeline';
-import type { ClipItem, GradeParams } from '../types/grading';
+import type { ClipItem, GradeNode, GradeSceneState } from '../types/grading';
 import { GlassButton } from './GlassButton';
 
 interface CinemaViewportProps {
-  params: GradeParams;
+  scene: GradeSceneState;
+  selectedNode: GradeNode | undefined;
   activeClip: ClipItem;
   mediaElement: HTMLVideoElement | HTMLImageElement | null;
   onSplitChange: (pos: number) => void;
+  onMaskMove: (x: number, y: number) => void;
+  onDropFile: (file: File) => void;
   onBackendReady: (backend: ActiveBackend) => void;
   onScopesUpdate: (scopes: ScopeTelemetry | null) => void;
   canvasRefExternal: React.MutableRefObject<HTMLCanvasElement | null>;
 }
 
+function formatTimecode(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00:00:00';
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const secs = Math.floor(seconds % 60);
+  const frames = Math.floor((seconds % 1) * 24);
+  return [hrs, mins, secs, frames].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
 export const CinemaViewport: React.FC<CinemaViewportProps> = ({
-  params,
+  scene,
+  selectedNode,
   activeClip,
   mediaElement,
   onSplitChange,
+  onMaskMove,
+  onDropFile,
   onBackendReady,
   onScopesUpdate,
   canvasRefExternal,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<GpuGradingRenderer | null>(null);
-  const synthCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [draggingSplit, setDraggingSplit] = useState(false);
-  const [timecode, setTimecode] = useState('00:01:14:08');
+  const sampleImageRef = useRef<HTMLImageElement | null>(null);
+
+  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [draggingMode, setDraggingMode] = useState<'split' | 'mask' | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [timecode, setTimecode] = useState('STILL · 16-BIT LINEAR');
+
+  const isVideo = mediaElement instanceof HTMLVideoElement;
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     canvasRefExternal.current = canvas;
-
     const renderer = new GpuGradingRenderer(canvas);
     rendererRef.current = renderer;
     renderer.init().then((b) => onBackendReady(b));
-
-    const synth = document.createElement('canvas');
-    synth.width = 1280;
-    synth.height = 720;
-    synthCanvasRef.current = synth;
   }, [canvasRefExternal, onBackendReady]);
 
+  // Load built-in cinema sample still whenever activeClip changes & no external video/image is active
+  useEffect(() => {
+    if (mediaElement) {
+      if (mediaElement instanceof HTMLVideoElement) {
+        setIsVideoPlaying(!mediaElement.paused);
+        setTimecode(formatTimecode(mediaElement.currentTime));
+      } else {
+        setIsVideoPlaying(false);
+        setTimecode('STILL · 16-BIT LINEAR');
+      }
+      return;
+    }
+
+    setIsVideoPlaying(false);
+    setTimecode('STILL · 16-BIT LINEAR');
+
+    if (activeClip.srcUrl) {
+      const img = new Image();
+      img.src = activeClip.srcUrl;
+      img.onload = () => {
+        sampleImageRef.current = img;
+      };
+    }
+  }, [activeClip, mediaElement]);
+
+  // GPU Render Loop (Only advances timecode when a real video is actually playing!)
   useEffect(() => {
     let raf = 0;
-    let tick = 0;
-
-    const drawSyntheticCinemaFrame = (t: number) => {
-      const c = synthCanvasRef.current;
-      if (!c) return null;
-      const ctx = c.getContext('2d');
-      if (!ctx) return null;
-
-      const [c0, c1, c2] = activeClip.palette;
-      const w = c.width;
-      const h = c.height;
-
-      const bg = ctx.createLinearGradient(0, 0, w, h);
-      bg.addColorStop(0, c0);
-      bg.addColorStop(0.55, c1);
-      bg.addColorStop(1, c2);
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
-
-      // Subtle architectural light shafts & portrait silhouette for authentic grading feedback
-      const drift = Math.sin(t * 0.015) * 40;
-      const sun = ctx.createRadialGradient(w * 0.56 + drift, h * 0.34, 24, w * 0.56 + drift, h * 0.34, 420);
-      sun.addColorStop(0, 'rgba(255, 246, 232, 0.92)');
-      sun.addColorStop(0.45, 'rgba(235, 195, 165, 0.34)');
-      sun.addColorStop(1, 'rgba(15, 20, 26, 0.0)');
-      ctx.fillStyle = sun;
-      ctx.fillRect(0, 0, w, h);
-
-      // Architectural arches
-      ctx.fillStyle = 'rgba(14, 18, 24, 0.34)';
-      ctx.fillRect(0, 0, w * 0.19, h);
-      ctx.fillRect(w * 0.81, 0, w * 0.19, h);
-
-      // Editorial subject silhouette + crimson highlight accent
-      ctx.fillStyle = 'rgba(18, 20, 24, 0.88)';
-      ctx.beginPath();
-      ctx.ellipse(w * 0.48, h * 0.92, 165, 240, 0, Math.PI, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(w * 0.48, h * 0.45, 74, 96, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Specular rim light on profile
-      ctx.strokeStyle = 'rgba(255, 232, 208, 0.55)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(w * 0.48, h * 0.45, 74, -0.75, 0.85);
-      ctx.stroke();
-
-      // Subtle crimson focal accent for skin/red-separation testing
-      ctx.fillStyle = '#d42034';
-      ctx.beginPath();
-      ctx.ellipse(w * 0.53, h * 0.49, 10, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      return c;
-    };
+    let frameCounter = 0;
 
     const renderLoop = () => {
-      if (isPlaying) {
-        tick += 1;
-        if (tick % 6 === 0) {
-          const secs = Math.floor(tick / 24);
-          const f = tick % 24;
-          setTimecode(`00:01:${String(14 + (secs % 45)).padStart(2, '0')}:${String(f).padStart(2, '0')}`);
-        }
-      }
-
+      frameCounter += 1;
       const renderer = rendererRef.current;
+
       if (renderer) {
         if (mediaElement instanceof HTMLVideoElement && mediaElement.readyState >= 2) {
           const scopes = renderer.renderFrame(
             mediaElement,
             mediaElement.videoWidth || 1280,
             mediaElement.videoHeight || 720,
-            params,
+            scene,
           );
-          if (tick % 2 === 0) onScopesUpdate(scopes);
+          if (frameCounter % 2 === 0) {
+            onScopesUpdate(scopes);
+            setTimecode(formatTimecode(mediaElement.currentTime));
+          }
         } else if (mediaElement instanceof HTMLImageElement && mediaElement.complete) {
           const scopes = renderer.renderFrame(
             mediaElement,
             mediaElement.naturalWidth || 1280,
             mediaElement.naturalHeight || 720,
-            params,
+            scene,
           );
-          if (tick % 4 === 0) onScopesUpdate(scopes);
-        } else {
-          const synth = drawSyntheticCinemaFrame(tick);
-          if (synth) {
-            const scopes = renderer.renderFrame(synth, synth.width, synth.height, params);
-            if (tick % 3 === 0) onScopesUpdate(scopes);
-          }
+          if (frameCounter % 6 === 0) onScopesUpdate(scopes);
+        } else if (sampleImageRef.current && sampleImageRef.current.complete) {
+          const img = sampleImageRef.current;
+          const scopes = renderer.renderFrame(img, img.naturalWidth || 1280, img.naturalHeight || 720, scene);
+          if (frameCounter % 6 === 0) onScopesUpdate(scopes);
         }
       }
 
@@ -147,13 +124,17 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
     raf = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(raf);
-  }, [activeClip, isPlaying, mediaElement, onScopesUpdate, params]);
+  }, [mediaElement, onScopesUpdate, scene]);
 
-  const handlePointerSplit = (clientX: number, target: HTMLDivElement) => {
-    const rect = target.getBoundingClientRect();
-    const ratio = Math.min(0.96, Math.max(0.04, (clientX - rect.left) / rect.width));
-    onSplitChange(ratio);
+  const updatePointerAction = (clientX: number, clientY: number, box: HTMLDivElement, mode: 'split' | 'mask') => {
+    const rect = box.getBoundingClientRect();
+    const rx = Math.min(0.96, Math.max(0.04, (clientX - rect.left) / rect.width));
+    const ry = Math.min(0.95, Math.max(0.05, (clientY - rect.top) / rect.height));
+    if (mode === 'split') onSplitChange(rx);
+    else onMaskMove(rx, ry);
   };
+
+  const showMaskOverlay = Boolean(selectedNode?.enabled && selectedNode.params.maskEnabled);
 
   return (
     <div
@@ -168,6 +149,17 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         justifyContent: 'center',
         overflow: 'hidden',
       }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file) onDropFile(file);
+      }}
     >
       <div
         style={{
@@ -176,21 +168,21 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           height: '100%',
           borderRadius: 18,
           overflow: 'hidden',
-          background: '#111418',
+          background: '#0f1318',
           boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.22)',
-          cursor: params.splitEnabled ? 'ew-resize' : 'default',
+          cursor: scene.splitEnabled ? 'ew-resize' : 'default',
         }}
         onPointerDown={(e) => {
-          if (!params.splitEnabled) return;
-          setDraggingSplit(true);
-          handlePointerSplit(e.clientX, e.currentTarget);
+          if (!scene.splitEnabled) return;
+          setDraggingMode('split');
+          updatePointerAction(e.clientX, e.clientY, e.currentTarget, 'split');
         }}
         onPointerMove={(e) => {
-          if (!draggingSplit || !params.splitEnabled) return;
-          handlePointerSplit(e.clientX, e.currentTarget);
+          if (!draggingMode) return;
+          updatePointerAction(e.clientX, e.clientY, e.currentTarget, draggingMode);
         }}
-        onPointerUp={() => setDraggingSplit(false)}
-        onPointerLeave={() => setDraggingSplit(false)}
+        onPointerUp={() => setDraggingMode(null)}
+        onPointerLeave={() => setDraggingMode(null)}
       >
         <canvas
           ref={canvasRef}
@@ -199,8 +191,45 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
         />
 
-        {/* Before / After Floating Badges & True Red Split Wipe Handle */}
-        {params.splitEnabled && (
+        {/* Interactive Power Window Mask Overlay */}
+        {showMaskOverlay && selectedNode && (
+          <div
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setDraggingMode('mask');
+            }}
+            title="拖动调整局部遮罩中心位置"
+            style={{
+              position: 'absolute',
+              left: `${selectedNode.params.maskX * 100}%`,
+              top: `${selectedNode.params.maskY * 100}%`,
+              width: `${selectedNode.params.maskRadius * 112}%`,
+              height: `${selectedNode.params.maskRadius * 200}%`,
+              transform: 'translate(-50%, -50%)',
+              borderRadius: '50%',
+              border: '1.5px dashed rgba(255, 255, 255, 0.9)',
+              boxShadow: '0 0 0 1px rgba(223, 27, 47, 0.7), inset 0 0 24px rgba(255,255,255,0.08)',
+              cursor: 'grab',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <div
+              style={{
+                width: 10,
+                height: 10,
+                borderRadius: '50%',
+                background: 'var(--accent-red)',
+                border: '2px solid #ffffff',
+                boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
+              }}
+            />
+          </div>
+        )}
+
+        {/* Before / After Floating Badges & Surgical Red Split Wipe */}
+        {scene.splitEnabled && (
           <>
             <span
               style={{
@@ -209,15 +238,16 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 left: 14,
                 padding: '4px 11px',
                 borderRadius: 999,
-                background: 'rgba(255,255,255,0.2)',
+                background: 'rgba(17, 21, 28, 0.45)',
                 backdropFilter: 'blur(12px)',
                 color: '#ffffff',
                 fontSize: 11,
-                fontWeight: 600,
-                border: '1px solid rgba(255,255,255,0.35)',
+                fontWeight: 580,
+                border: '1px solid rgba(255,255,255,0.28)',
+                pointerEvents: 'none',
               }}
             >
-              原片 Before
+              原片 Log / Source
             </span>
             <span
               style={{
@@ -226,15 +256,16 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 right: 14,
                 padding: '4px 11px',
                 borderRadius: 999,
-                background: 'rgba(230,25,46,0.75)',
+                background: 'rgba(223, 27, 47, 0.78)',
                 backdropFilter: 'blur(12px)',
                 color: '#ffffff',
                 fontSize: 11,
-                fontWeight: 600,
-                border: '1px solid rgba(255,200,205,0.45)',
+                fontWeight: 580,
+                border: '1px solid rgba(255,205,210,0.42)',
+                pointerEvents: 'none',
               }}
             >
-              调色 After
+              成片 Grade
             </span>
 
             <div
@@ -242,10 +273,10 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 position: 'absolute',
                 top: 0,
                 bottom: 0,
-                left: `${params.splitPosition * 100}%`,
-                width: 2,
+                left: `${scene.splitPosition * 100}%`,
+                width: 1.5,
                 background: 'var(--accent-red)',
-                boxShadow: '0 0 14px rgba(230, 25, 46, 0.7)',
+                boxShadow: '0 0 12px rgba(223, 27, 47, 0.65)',
                 pointerEvents: 'none',
               }}
             >
@@ -255,72 +286,121 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                   top: '50%',
                   left: '50%',
                   transform: 'translate(-50%, -50%)',
-                  padding: '6px 10px',
+                  padding: '5px 10px',
                   borderRadius: 999,
-                  background: 'var(--accent-red)',
-                  color: '#fff',
-                  fontSize: 11,
+                  background: 'rgba(255, 255, 255, 0.88)',
+                  backdropFilter: 'blur(12px)',
+                  color: 'var(--accent-red)',
+                  fontSize: 10.5,
                   fontWeight: 700,
-                  boxShadow: '0 6px 18px rgba(230, 25, 46, 0.5)',
-                  border: '1px solid rgba(255,255,255,0.55)',
+                  letterSpacing: '0.04em',
+                  boxShadow: '0 6px 18px rgba(15, 23, 42, 0.25)',
+                  border: '1px solid rgba(223, 27, 47, 0.45)',
                 }}
               >
-                A/B
+                A / B
               </div>
             </div>
           </>
         )}
 
-        {/* Minimal Floating Glass Transport Pill */}
+        {/* Drag-and-drop highlight overlay */}
+        {dragOver && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: 'rgba(247, 249, 252, 0.68)',
+              backdropFilter: 'blur(14px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 15,
+              fontWeight: 650,
+              color: 'var(--accent-red)',
+              border: '2px dashed var(--accent-red)',
+              borderRadius: 18,
+            }}
+          >
+            松开即可载入视频或图片开始调色
+          </div>
+        )}
+
+        {/* Refined Transport Capsule (No fake ticking on still frames!) */}
         <div
           onPointerDown={(e) => e.stopPropagation()}
           style={{
             position: 'absolute',
-            bottom: 16,
+            bottom: 14,
             left: '50%',
             transform: 'translateX(-50%)',
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            padding: '6px 14px',
+            padding: '5px 14px',
             borderRadius: 9999,
-            background: 'rgba(255, 255, 255, 0.62)',
-            backdropFilter: 'blur(20px) saturate(160%)',
-            border: '1px solid rgba(255, 255, 255, 0.85)',
-            boxShadow: '0 12px 28px rgba(15, 23, 42, 0.18)',
+            background: 'rgba(255, 255, 255, 0.68)',
+            backdropFilter: 'blur(22px) saturate(160%)',
+            border: '1px solid rgba(255, 255, 255, 0.9)',
+            boxShadow: '0 10px 26px rgba(15, 23, 42, 0.16)',
           }}
         >
-          <GlassButton
-            style={{ padding: '6px 8px' }}
-            onClick={() => {
-              if (mediaElement instanceof HTMLVideoElement) mediaElement.currentTime = 0;
-            }}
-          >
-            <SkipBack size={13} />
-          </GlassButton>
-          <GlassButton
-            active={isPlaying}
-            style={{ padding: '7px 12px' }}
-            onClick={() => {
-              const next = !isPlaying;
-              setIsPlaying(next);
-              if (mediaElement instanceof HTMLVideoElement) {
-                next ? void mediaElement.play() : mediaElement.pause();
-              }
-            }}
-          >
-            {isPlaying ? <Pause size={13} /> : <Play size={13} />}
-          </GlassButton>
-          <GlassButton style={{ padding: '6px 8px' }}>
-            <SkipForward size={13} />
-          </GlassButton>
+          {isVideo ? (
+            <>
+              <GlassButton
+                style={{ padding: '5px 7px' }}
+                onClick={() => {
+                  if (mediaElement instanceof HTMLVideoElement) {
+                    mediaElement.currentTime = 0;
+                    setTimecode(formatTimecode(0));
+                  }
+                }}
+              >
+                <SkipBack size={12.5} />
+              </GlassButton>
+              <GlassButton
+                active={isVideoPlaying}
+                style={{ padding: '6px 11px' }}
+                onClick={() => {
+                  if (mediaElement instanceof HTMLVideoElement) {
+                    if (mediaElement.paused) {
+                      void mediaElement.play();
+                      setIsVideoPlaying(true);
+                    } else {
+                      mediaElement.pause();
+                      setIsVideoPlaying(false);
+                    }
+                  }
+                }}
+              >
+                {isVideoPlaying ? <Pause size={12.5} /> : <Play size={12.5} />}
+              </GlassButton>
+            </>
+          ) : (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 11,
+                fontWeight: 600,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <ImageIcon size={12} color="#df1b2f" />
+              <span>样片静止帧</span>
+            </span>
+          )}
+
+          <span style={{ width: 1, height: 12, background: 'rgba(134, 146, 162, 0.3)' }} />
+
           <span
+            className="tabular-nums"
             style={{
               fontFamily: 'var(--font-mono)',
-              fontSize: 12,
+              fontSize: 11.5,
               fontWeight: 600,
-              color: '#14181f',
-              paddingLeft: 4,
+              color: 'var(--text-primary)',
             }}
           >
             {timecode}

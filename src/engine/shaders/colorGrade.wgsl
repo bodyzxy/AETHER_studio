@@ -1,14 +1,19 @@
-// AETHER Studio — Frontend Real-Time WebGPU Shader (120fps Viewport Grading)
+// AETHER Studio — Multi-Node Real-Time WebGPU Grading Shader (Up to 8 active nodes)
 
-struct GradeUniforms {
-    primary_a: vec4<f32>, // x: exposure, y: contrast, z: saturation, w: temperature
-    primary_b: vec4<f32>, // x: tint, y: highlights, z: shadows, w: lut_intensity
-    lift: vec4<f32>,
-    gamma: vec4<f32>,
-    gain: vec4<f32>,
-    curve_a: vec4<f32>,
-    curve_b: vec4<f32>,   // x: curve_white, y: split_pos, z: split_enabled, w: lut_preset_id
-    effects: vec4<f32>,   // x: vignette, y: grain, z: width, w: height
+struct NodeUniform {
+    v0: vec4<f32>, // exposure, contrast, saturation, temperature
+    v1: vec4<f32>, // tint, highlights, shadows, lut_intensity
+    v2: vec4<f32>, // lift.rgb, lift.master
+    v3: vec4<f32>, // gamma.rgb, gamma.master
+    v4: vec4<f32>, // gain.rgb, gain.master
+    v5: vec4<f32>, // curve c0, c1, c2, c3
+    v6: vec4<f32>, // curve c4, lut_preset_id, mix, vignette
+    v7: vec4<f32>, // mask_signed_feather, mask_x, mask_y, mask_radius
+};
+
+struct GradeSceneUniforms {
+    global: vec4<f32>, // split_pos, split_enabled, node_count, grain
+    nodes: array<NodeUniform, 8>,
 };
 
 struct VertexOut {
@@ -18,25 +23,17 @@ struct VertexOut {
 
 @group(0) @binding(0) var frame_sampler: sampler;
 @group(0) @binding(1) var frame_tex: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> params: GradeUniforms;
+@group(0) @binding(2) var<uniform> scene: GradeSceneUniforms;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOut {
     var pos = array<vec2<f32>, 6>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>( 1.0, -1.0),
-        vec2<f32>(-1.0,  1.0),
-        vec2<f32>(-1.0,  1.0),
-        vec2<f32>( 1.0, -1.0),
-        vec2<f32>( 1.0,  1.0)
+        vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0,  1.0),
+        vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>( 1.0,  1.0)
     );
     var uvs = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(1.0, 1.0),
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(1.0, 1.0),
-        vec2<f32>(1.0, 0.0)
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(1.0, 0.0)
     );
     var out: VertexOut;
     out.pos = vec4<f32>(pos[vid], 0.0, 1.0);
@@ -61,17 +58,13 @@ fn luma_rec709(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn apply_5point_curve(l: f32) -> f32 {
+fn apply_5point_curve(l: f32, n: NodeUniform) -> f32 {
     let x = clamp(l, 0.0, 1.0);
-    let p0 = params.curve_a.x;
-    let p1 = params.curve_a.y;
-    let p2 = params.curve_a.z;
-    let p3 = params.curve_a.w;
-    let p4 = params.curve_b.x;
+    let p0 = n.v5.x;
+    let p1 = n.v5.y;
+    let p2 = n.v5.z;
+    let p3 = n.v5.w;
+    let p4 = n.v6.x;
 
     if (x < 0.25) {
         return mix(p0, p1, smoothstep(0.0, 0.25, x));
@@ -84,74 +77,93 @@ fn apply_5point_curve(l: f32) -> f32 {
 }
 
 fn apply_film_lut(c: vec3<f32>, preset: i32) -> vec3<f32> {
+    let lum = luma_rec709(c);
     if (preset == 1) {
-        let lum = luma_rec709(c);
         let warm_high = vec3<f32>(c.r * 1.08, c.g * 1.01, c.b * 0.90);
         let cool_shad = vec3<f32>(c.r * 0.92, c.g * 1.01, c.b * 1.07);
         return mix(cool_shad, warm_high, smoothstep(0.15, 0.75, lum));
     } else if (preset == 2) {
-        let lum = luma_rec709(c);
         let red_mask = clamp((c.r - max(c.g, c.b)) * 3.5, 0.0, 1.0);
         let mono = vec3<f32>(pow(lum, 0.95));
         return mix(mono, c * vec3<f32>(1.14, 0.95, 0.95), red_mask * 0.85);
     } else if (preset == 3) {
-        let lum = luma_rec709(c);
         let shifted = vec3<f32>(c.r * 0.95 + 0.015, c.g * 1.02, c.b * 1.11);
         return mix(shifted, c * vec3<f32>(1.04, 0.98, 1.06), smoothstep(0.3, 0.9, lum));
     } else if (preset == 4) {
-        let lum = luma_rec709(c);
         let desat = mix(vec3<f32>(lum), c, 0.42);
         return clamp((desat - 0.5) * 1.28 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
     }
     return c;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let src = textureSample(frame_tex, frame_sampler, in.uv);
+fn eval_node(src_srgb: vec3<f32>, uv: vec2<f32>, n: NodeUniform) -> vec3<f32> {
+    var col = srgb_to_linear(src_srgb);
+    col *= exp2(n.v0.x);
+    col *= vec3<f32>(1.0 + n.v0.w * 0.18, 1.0 - n.v1.x * 0.14, 1.0 - n.v0.w * 0.18);
 
-    if (params.curve_b.z > 0.5 && in.uv.x < params.curve_b.y) {
-        return src;
-    }
-
-    var col = srgb_to_linear(src.rgb);
-    col *= exp2(params.primary_a.x);
-    col *= vec3<f32>(1.0 + params.primary_a.w * 0.18, 1.0 - params.primary_b.x * 0.14, 1.0 - params.primary_a.w * 0.18);
-
-    let lift_offset = params.lift.rgb + vec3<f32>(params.lift.w);
-    let gain_mult = max(vec3<f32>(0.05), vec3<f32>(1.0) + params.gain.rgb + vec3<f32>(params.gain.w));
-    let gamma_pow = max(vec3<f32>(0.2), vec3<f32>(1.0) / (vec3<f32>(1.0) + params.gamma.rgb + vec3<f32>(params.gamma.w)));
+    let lift_offset = n.v2.rgb + vec3<f32>(n.v2.w);
+    let gamma_pow = max(vec3<f32>(0.2), vec3<f32>(1.0) / (vec3<f32>(1.0) + n.v3.rgb + vec3<f32>(n.v3.w)));
+    let gain_mult = max(vec3<f32>(0.05), vec3<f32>(1.0) + n.v4.rgb + vec3<f32>(n.v4.w));
 
     col = max(col * gain_mult + lift_offset * 0.25, vec3<f32>(0.0));
     col = pow(col, gamma_pow);
 
-    let lum_pre = luma_rec709(col);
-    let shadow_weight = 1.0 - smoothstep(0.0, 0.45, lum_pre);
-    let high_weight = smoothstep(0.55, 1.0, lum_pre);
-    col *= 1.0 + params.primary_b.z * shadow_weight * 0.65 + params.primary_b.y * high_weight * 0.55;
+    let lp = luma_rec709(col);
+    let shad_w = 1.0 - smoothstep(0.0, 0.45, lp);
+    let high_w = smoothstep(0.55, 1.0, lp);
+    col *= 1.0 + n.v1.z * shad_w * 0.65 + n.v1.y * high_w * 0.55;
 
     let pivot = 0.18;
-    col = max(pivot * pow(max(col / pivot, vec3<f32>(0.0001)), vec3<f32>(params.primary_a.y)), vec3<f32>(0.0));
+    col = max(pivot * pow(max(col / pivot, vec3<f32>(0.0001)), vec3<f32>(n.v0.y)), vec3<f32>(0.0));
 
-    var graded = linear_to_srgb(mix(col, aces_filmic(col), 0.35));
-    let l_disp = luma_rec709(graded);
-    if (l_disp > 0.0001) {
-        graded *= (apply_5point_curve(l_disp) / l_disp);
+    var out_c = linear_to_srgb(col);
+    let ld = luma_rec709(out_c);
+    if (ld > 0.0001) {
+        out_c *= (apply_5point_curve(ld, n) / ld);
     }
 
-    let l_sat = luma_rec709(graded);
-    graded = mix(vec3<f32>(l_sat), graded, params.primary_a.z);
+    let ls = luma_rec709(out_c);
+    out_c = mix(vec3<f32>(ls), out_c, n.v0.z);
 
-    let lut_id = i32(round(params.curve_b.w));
-    if (lut_id > 0 && params.primary_b.w > 0.001) {
-        graded = mix(graded, apply_film_lut(graded, lut_id), params.primary_b.w);
+    let lut_id = i32(round(n.v6.y));
+    if (lut_id > 0 && n.v1.w > 0.001) {
+        out_c = mix(out_c, apply_film_lut(out_c, lut_id), n.v1.w);
     }
 
-    let vig = params.effects.x;
+    let vig = n.v6.w;
     if (vig > 0.001) {
-        let dist = distance(in.uv, vec2<f32>(0.5, 0.5)) * 1.4142;
-        graded *= 1.0 - smoothstep(0.45, 1.2, dist) * vig * 0.72;
+        let dist = distance(uv, vec2<f32>(0.5, 0.5)) * 1.4142;
+        out_c *= 1.0 - smoothstep(0.45, 1.2, dist) * vig * 0.72;
     }
 
-    return vec4<f32>(clamp(graded, vec3<f32>(0.0), vec3<f32>(1.0)), src.a);
+    var mask_alpha = n.v6.z; // node mix
+    let m_signed = n.v7.x;
+    if (abs(m_signed) > 0.001) {
+        let feather = abs(m_signed);
+        let d = distance(vec2<f32>((uv.x - n.v7.y) * 1.7777, uv.y - n.v7.z), vec2<f32>(0.0, 0.0));
+        var inside = 1.0 - smoothstep(max(0.01, n.v7.w - feather * 0.5), n.v7.w + feather * 0.5, d);
+        if (m_signed < 0.0) {
+            inside = 1.0 - inside;
+        }
+        mask_alpha *= inside;
+    }
+
+    return clamp(mix(src_srgb, out_c, clamp(mask_alpha, 0.0, 1.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let src = textureSample(frame_tex, frame_sampler, in.uv);
+
+    if (scene.global.y > 0.5 && in.uv.x < scene.global.x) {
+        return src;
+    }
+
+    var col = src.rgb;
+    let count = min(i32(round(scene.global.z)), 8);
+    for (var i = 0; i < count; i = i + 1) {
+        col = eval_node(col, in.uv, scene.nodes[i]);
+    }
+
+    return vec4<f32>(col, src.a);
 }

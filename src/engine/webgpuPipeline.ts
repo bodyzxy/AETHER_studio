@@ -1,5 +1,5 @@
 import shaderSource from './shaders/colorGrade.wgsl?raw';
-import type { GradeParams } from '../types/grading';
+import { MAX_GPU_NODES, resolveExecutionOrder, type GradeSceneState } from '../types/grading';
 
 export type ActiveBackend = 'WebGPU' | 'WebGL2' | 'Canvas2D';
 
@@ -7,20 +7,70 @@ export interface ScopeTelemetry {
   paradeR: Uint8Array;
   paradeG: Uint8Array;
   paradeB: Uint8Array;
-  vectorPoints: Float32Array; // packed [u, v] pairs in [-1, 1]
+  vectorPoints: Float32Array;
 }
 
-function packUniforms(params: GradeParams, width: number, height: number): Float32Array<ArrayBuffer> {
-  return new Float32Array([
-    params.exposure, params.contrast, params.saturation, params.temperature,
-    params.tint, params.highlights, params.shadows, params.lutIntensity,
-    params.lift.r, params.lift.g, params.lift.b, params.lift.master,
-    params.gamma.r, params.gamma.g, params.gamma.b, params.gamma.master,
-    params.gain.r, params.gain.g, params.gain.b, params.gain.master,
-    params.curvePoints[0], params.curvePoints[1], params.curvePoints[2], params.curvePoints[3],
-    params.curvePoints[4], params.splitPosition, params.splitEnabled ? 1 : 0, params.lutPresetId,
-    params.vignette, params.grain, width, height,
-  ]);
+const VEC4S_PER_NODE = 8;
+const TOTAL_FLOATS = (1 + MAX_GPU_NODES * VEC4S_PER_NODE) * 4; // 65 * 4 = 260 floats
+
+function packSceneUniforms(scene: GradeSceneState): Float32Array<ArrayBuffer> {
+  const buf = new ArrayBuffer(TOTAL_FLOATS * 4);
+  const out = new Float32Array(buf);
+  const activeNodes = resolveExecutionOrder(scene.nodes)
+    .filter((n) => n.enabled)
+    .slice(0, MAX_GPU_NODES);
+
+  out[0] = scene.splitPosition;
+  out[1] = scene.splitEnabled ? 1 : 0;
+  out[2] = activeNodes.length;
+  out[3] = scene.grain;
+
+  for (let i = 0; i < activeNodes.length; i++) {
+    const p = activeNodes[i].params;
+    const base = 4 + i * VEC4S_PER_NODE * 4;
+    out[base + 0] = p.exposure;
+    out[base + 1] = p.contrast;
+    out[base + 2] = p.saturation;
+    out[base + 3] = p.temperature;
+
+    out[base + 4] = p.tint;
+    out[base + 5] = p.highlights;
+    out[base + 6] = p.shadows;
+    out[base + 7] = p.lutIntensity;
+
+    out[base + 8] = p.lift.r;
+    out[base + 9] = p.lift.g;
+    out[base + 10] = p.lift.b;
+    out[base + 11] = p.lift.master;
+
+    out[base + 12] = p.gamma.r;
+    out[base + 13] = p.gamma.g;
+    out[base + 14] = p.gamma.b;
+    out[base + 15] = p.gamma.master;
+
+    out[base + 16] = p.gain.r;
+    out[base + 17] = p.gain.g;
+    out[base + 18] = p.gain.b;
+    out[base + 19] = p.gain.master;
+
+    out[base + 20] = p.curvePoints[0];
+    out[base + 21] = p.curvePoints[1];
+    out[base + 22] = p.curvePoints[2];
+    out[base + 23] = p.curvePoints[3];
+
+    out[base + 24] = p.curvePoints[4];
+    out[base + 25] = p.lutPresetId;
+    out[base + 26] = p.mix;
+    out[base + 27] = p.vignette;
+
+    const signedFeather = p.maskEnabled ? (p.maskInvert ? -p.maskFeather : p.maskFeather) : 0;
+    out[base + 28] = signedFeather;
+    out[base + 29] = p.maskX;
+    out[base + 30] = p.maskY;
+    out[base + 31] = p.maskRadius;
+  }
+
+  return out;
 }
 
 const GLSL_VS = `#version 300 es
@@ -36,14 +86,8 @@ precision highp float;
 in vec2 v_uv;
 out vec4 outColor;
 uniform sampler2D u_tex;
-uniform vec4 u_primaryA;
-uniform vec4 u_primaryB;
-uniform vec4 u_lift;
-uniform vec4 u_gamma;
-uniform vec4 u_gain;
-uniform vec4 u_curveA;
-uniform vec4 u_curveB;
-uniform vec4 u_effects;
+uniform vec4 u_global;
+uniform vec4 u_nodes[64];
 
 vec3 srgbToLin(vec3 c) {
   return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
@@ -53,14 +97,13 @@ vec3 linToSrgb(vec3 c) {
   return clamp(mix(1.055 * pow(cl, vec3(1.0 / 2.4)) - 0.055, cl * 12.92, lessThanEqual(cl, vec3(0.0031308))), 0.0, 1.0);
 }
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 
-float curve5(float l) {
+float curve5(float l, vec4 v5, vec4 v6) {
   float x = clamp(l, 0.0, 1.0);
-  if (x < 0.25) return mix(u_curveA.x, u_curveA.y, smoothstep(0.0, 0.25, x));
-  if (x < 0.5) return mix(u_curveA.y, u_curveA.z, smoothstep(0.25, 0.5, x));
-  if (x < 0.75) return mix(u_curveA.z, u_curveA.w, smoothstep(0.5, 0.75, x));
-  return mix(u_curveA.w, u_curveB.x, smoothstep(0.75, 1.0, x));
+  if (x < 0.25) return mix(v5.x, v5.y, smoothstep(0.0, 0.25, x));
+  if (x < 0.5) return mix(v5.y, v5.z, smoothstep(0.25, 0.5, x));
+  if (x < 0.75) return mix(v5.z, v5.w, smoothstep(0.5, 0.75, x));
+  return mix(v5.w, v6.x, smoothstep(0.75, 1.0, x));
 }
 
 vec3 filmLut(vec3 c, int id) {
@@ -79,41 +122,73 @@ vec3 filmLut(vec3 c, int id) {
   return c;
 }
 
-void main() {
-  vec4 src = texture(u_tex, v_uv);
-  if (u_curveB.z > 0.5 && v_uv.x < u_curveB.y) {
-    outColor = src;
-    return;
-  }
-  vec3 col = srgbToLin(src.rgb) * exp2(u_primaryA.x);
-  col *= vec3(1.0 + u_primaryA.w * 0.18, 1.0 - u_primaryB.x * 0.14, 1.0 - u_primaryA.w * 0.18);
-  vec3 liftOff = u_lift.rgb + u_lift.w;
-  vec3 gainM = max(vec3(0.05), 1.0 + u_gain.rgb + u_gain.w);
-  vec3 gamP = max(vec3(0.2), 1.0 / (1.0 + u_gamma.rgb + u_gamma.w));
+vec3 evalNode(vec3 srcSrgb, int idx) {
+  int b = idx * 8;
+  vec4 v0 = u_nodes[b];
+  vec4 v1 = u_nodes[b + 1];
+  vec4 v2 = u_nodes[b + 2];
+  vec4 v3 = u_nodes[b + 3];
+  vec4 v4 = u_nodes[b + 4];
+  vec4 v5 = u_nodes[b + 5];
+  vec4 v6 = u_nodes[b + 6];
+  vec4 v7 = u_nodes[b + 7];
+
+  vec3 col = srgbToLin(srcSrgb) * exp2(v0.x);
+  col *= vec3(1.0 + v0.w * 0.18, 1.0 - v1.x * 0.14, 1.0 - v0.w * 0.18);
+
+  vec3 liftOff = v2.rgb + v2.w;
+  vec3 gamP = max(vec3(0.2), 1.0 / (1.0 + v3.rgb + v3.w));
+  vec3 gainM = max(vec3(0.05), 1.0 + v4.rgb + v4.w);
   col = pow(max(col * gainM + liftOff * 0.25, vec3(0.0)), gamP);
 
   float lp = luma(col);
-  col *= 1.0 + u_primaryB.z * (1.0 - smoothstep(0.0, 0.45, lp)) * 0.65 + u_primaryB.y * smoothstep(0.55, 1.0, lp) * 0.55;
-  col = max(0.18 * pow(max(col / 0.18, vec3(0.0001)), vec3(u_primaryA.y)), vec3(0.0));
+  col *= 1.0 + v1.z * (1.0 - smoothstep(0.0, 0.45, lp)) * 0.65 + v1.y * smoothstep(0.55, 1.0, lp) * 0.55;
+  col = max(0.18 * pow(max(col / 0.18, vec3(0.0001)), vec3(v0.y)), vec3(0.0));
 
-  vec3 g = linToSrgb(mix(col, aces(col), 0.35));
-  float ld = luma(g);
-  if (ld > 0.0001) g *= (curve5(ld) / ld);
-  g = mix(vec3(luma(g)), g, u_primaryA.z);
-  int lid = int(floor(u_curveB.w + 0.5));
-  if (lid > 0 && u_primaryB.w > 0.001) g = mix(g, filmLut(g, lid), u_primaryB.w);
-  if (u_effects.x > 0.001) {
+  vec3 outC = linToSrgb(col);
+  float ld = luma(outC);
+  if (ld > 0.0001) outC *= (curve5(ld, v5, v6) / ld);
+  outC = mix(vec3(luma(outC)), outC, v0.z);
+
+  int lid = int(floor(v6.y + 0.5));
+  if (lid > 0 && v1.w > 0.001) outC = mix(outC, filmLut(outC, lid), v1.w);
+
+  if (v6.w > 0.001) {
     float dist = distance(v_uv, vec2(0.5)) * 1.4142;
-    g *= 1.0 - smoothstep(0.45, 1.2, dist) * u_effects.x * 0.72;
+    outC *= 1.0 - smoothstep(0.45, 1.2, dist) * v6.w * 0.72;
   }
-  outColor = vec4(clamp(g, 0.0, 1.0), src.a);
+
+  float alpha = v6.z;
+  if (abs(v7.x) > 0.001) {
+    float f = abs(v7.x);
+    float d = length(vec2((v_uv.x - v7.y) * 1.7777, v_uv.y - v7.z));
+    float inside = 1.0 - smoothstep(max(0.01, v7.w - f * 0.5), v7.w + f * 0.5, d);
+    if (v7.x < 0.0) inside = 1.0 - inside;
+    alpha *= inside;
+  }
+
+  return clamp(mix(srcSrgb, outC, clamp(alpha, 0.0, 1.0)), 0.0, 1.0);
+}
+
+void main() {
+  vec4 src = texture(u_tex, v_uv);
+  if (u_global.y > 0.5 && v_uv.x < u_global.x) {
+    outColor = src;
+    return;
+  }
+  vec3 col = src.rgb;
+  int count = min(int(floor(u_global.z + 0.5)), 8);
+  for (int i = 0; i < 8; i++) {
+    if (i >= count) break;
+    col = evalNode(col, i);
+  }
+  outColor = vec4(col, src.a);
 }`;
 
 export class GpuGradingRenderer {
   public backend: ActiveBackend = 'Canvas2D';
   private canvas: HTMLCanvasElement;
 
-  // WebGPU state
   private gpuDevice: GPUDevice | null = null;
   private gpuContext: GPUCanvasContext | null = null;
   private gpuPipeline: GPURenderPipeline | null = null;
@@ -124,12 +199,10 @@ export class GpuGradingRenderer {
   private texWidth = 0;
   private texHeight = 0;
 
-  // WebGL2 fallback state
   private gl: WebGL2RenderingContext | null = null;
   private glProgram: WebGLProgram | null = null;
   private glTex: WebGLTexture | null = null;
 
-  // Scope sampling scratch canvas
   private scopeCanvas: HTMLCanvasElement;
   private scopeCtx: CanvasRenderingContext2D | null;
 
@@ -160,7 +233,7 @@ export class GpuGradingRenderer {
             });
             this.gpuSampler = this.gpuDevice.createSampler({ magFilter: 'linear', minFilter: 'linear' });
             this.gpuUniformBuffer = this.gpuDevice.createBuffer({
-              size: 32 * 4,
+              size: TOTAL_FLOATS * 4,
               usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
             });
             this.backend = 'WebGPU';
@@ -212,8 +285,9 @@ export class GpuGradingRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
-  renderFrame(source: TexImageSource, sourceWidth: number, sourceHeight: number, params: GradeParams): ScopeTelemetry | null {
+  renderFrame(source: TexImageSource, sourceWidth: number, sourceHeight: number, scene: GradeSceneState): ScopeTelemetry | null {
     if (sourceWidth === 0 || sourceHeight === 0) return null;
+    const uniforms = packSceneUniforms(scene);
 
     if (this.backend === 'WebGPU' && this.gpuDevice && this.gpuContext && this.gpuPipeline && this.gpuUniformBuffer && this.gpuSampler) {
       if (!this.gpuTexture || this.texWidth !== sourceWidth || this.texHeight !== sourceHeight) {
@@ -240,7 +314,6 @@ export class GpuGradingRenderer {
         { texture: this.gpuTexture },
         [sourceWidth, sourceHeight],
       );
-      const uniforms = packUniforms(params, this.canvas.width, this.canvas.height);
       this.gpuDevice.queue.writeBuffer(this.gpuUniformBuffer, 0, uniforms.buffer, uniforms.byteOffset, uniforms.byteLength);
 
       const encoder = this.gpuDevice.createCommandEncoder();
@@ -264,15 +337,8 @@ export class GpuGradingRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.glTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
 
-      const u = packUniforms(params, this.canvas.width, this.canvas.height);
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_primaryA'), u.subarray(0, 4));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_primaryB'), u.subarray(4, 8));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_lift'), u.subarray(8, 12));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_gamma'), u.subarray(12, 16));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_gain'), u.subarray(16, 20));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_curveA'), u.subarray(20, 24));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_curveB'), u.subarray(24, 28));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_effects'), u.subarray(28, 32));
+      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_global'), uniforms.subarray(0, 4));
+      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_nodes'), uniforms.subarray(4));
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
