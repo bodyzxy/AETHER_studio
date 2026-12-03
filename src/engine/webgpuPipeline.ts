@@ -10,7 +10,7 @@ export interface ScopeTelemetry {
   vectorPoints: Float32Array; // packed [u, v] pairs in [-1, 1]
 }
 
-function packUniforms(params: GradeParams, width: number, height: number): Float32Array {
+function packUniforms(params: GradeParams, width: number, height: number): Float32Array<ArrayBuffer> {
   return new Float32Array([
     params.exposure, params.contrast, params.saturation, params.temperature,
     params.tint, params.highlights, params.shadows, params.lutIntensity,

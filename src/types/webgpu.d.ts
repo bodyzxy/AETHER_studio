@@ -57,7 +57,7 @@ interface GPUQueue {
     destination: { texture: GPUTexture },
     copySize: [number, number],
   ): void;
-  writeBuffer(buffer: GPUBuffer, bufferOffset: number, data: BufferSource, dataOffset?: number, size?: number): void;
+  writeBuffer(buffer: GPUBuffer, bufferOffset: number, data: BufferSource | ArrayBufferLike, dataOffset?: number, size?: number): void;
   submit(commandBuffers: unknown[]): void;
 }
 
