@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Reorder } from 'motion/react';
 import { Layers, Plus, GripVertical, Trash2, GitBranch } from 'lucide-react';
 import type { ScopeTelemetry } from '../engine/webgpuPipeline';
@@ -6,7 +6,7 @@ import { compileDagPlan, type GradeNode, type NodeKind, type ToolDockTab } from 
 import { GlassButton } from './GlassButton';
 
 interface RightTelemetryStackProps {
-  scopes: ScopeTelemetry | null;
+  registerScopeListener: (fn: ((s: ScopeTelemetry | null) => void) | null) => void;
   nodes: GradeNode[];
   outputInputIds: string[];
   selectedNodeId: string;
@@ -31,7 +31,7 @@ const KIND_TO_DOCK: Record<NodeKind, ToolDockTab> = {
 };
 
 export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
-  scopes,
+  registerScopeListener,
   nodes,
   outputInputIds,
   selectedNodeId,
@@ -45,16 +45,22 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
 }) => {
   const mainScopeRef = useRef<HTMLCanvasElement | null>(null);
   const vectorRef = useRef<HTMLCanvasElement | null>(null);
+  const waveScratchRef = useRef<HTMLCanvasElement | null>(null);
+  const latestScopesRef = useRef<ScopeTelemetry | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [scopeMode, setScopeMode] = useState<ScopeMode>('parade');
+  const scopeModeRef = useRef<ScopeMode>(scopeMode);
+  scopeModeRef.current = scopeMode;
 
   const activePathIds = useMemo(
     () => compileDagPlan(nodes, outputInputIds).activePathIds,
     [nodes, outputInputIds],
   );
 
-  useEffect(() => {
+  const drawScopes = useCallback((scopes: ScopeTelemetry | null) => {
     if (!scopes) return;
+    latestScopesRef.current = scopes;
+    const mode = scopeModeRef.current;
 
     const pc = mainScopeRef.current;
     if (pc) {
@@ -75,7 +81,7 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
           ctx.stroke();
         }
 
-        if (scopeMode === 'parade') {
+        if (mode === 'parade') {
           ctx.beginPath();
           ctx.moveTo(w / 3, 0);
           ctx.lineTo(w / 3, h);
@@ -99,18 +105,31 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
           drawChannel(scopes.paradeR, 0, 'rgba(248, 64, 80, 0.92)');
           drawChannel(scopes.paradeG, w / 3, 'rgba(72, 224, 134, 0.90)');
           drawChannel(scopes.paradeB, (w * 2) / 3, 'rgba(88, 168, 255, 0.92)');
-        } else if (scopeMode === 'waveform') {
+        } else if (mode === 'waveform') {
           const sw = scopes.width;
           const sh = scopes.height;
-          for (let y = 0; y < sh; y++) {
-            for (let x = 0; x < sw; x++) {
-              const val = scopes.waveformBins[y * sw + x];
+          if (!waveScratchRef.current) waveScratchRef.current = document.createElement('canvas');
+          const wc = waveScratchRef.current;
+          if (wc.width !== sw || wc.height !== sh) {
+            wc.width = sw;
+            wc.height = sh;
+          }
+          const wctx = wc.getContext('2d');
+          if (wctx) {
+            const imgData = wctx.createImageData(sw, sh);
+            const buf = imgData.data;
+            for (let i = 0; i < sw * sh; i++) {
+              const val = scopes.waveformBins[i];
               if (val > 0) {
-                const alpha = Math.min(1, val / 160);
-                ctx.fillStyle = `rgba(176, 238, 210, ${alpha.toFixed(2)})`;
-                ctx.fillRect((x / sw) * w, (y / sh) * h, Math.max(1.5, w / sw), Math.max(1.5, h / sh));
+                const p = i * 4;
+                buf[p] = 176;
+                buf[p + 1] = 238;
+                buf[p + 2] = 210;
+                buf[p + 3] = Math.min(255, val * 2);
               }
             }
+            wctx.putImageData(imgData, 0, 0);
+            ctx.drawImage(wc, 0, 0, w, h);
           }
         } else {
           const drawHist = (arr: Uint8Array, fill: string, stroke: string) => {
@@ -169,7 +188,7 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
         ctx.lineTo(cx - r * 0.45, cy - r * 0.72);
         ctx.stroke();
 
-        ctx.fillStyle = 'rgba(235, 242, 255, 0.62)';
+        ctx.fillStyle = 'rgba(235, 242, 255, 0.65)';
         const pts = scopes.vectorPoints;
         for (let i = 0; i < pts.length; i += 2) {
           const px = cx + pts[i] * r * 0.92;
@@ -178,7 +197,16 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
         }
       }
     }
-  }, [scopeMode, scopes]);
+  }, []);
+
+  useEffect(() => {
+    registerScopeListener(drawScopes);
+    return () => registerScopeListener(null);
+  }, [drawScopes, registerScopeListener]);
+
+  useEffect(() => {
+    if (latestScopesRef.current) drawScopes(latestScopesRef.current);
+  }, [drawScopes, scopeMode]);
 
   return (
     <aside

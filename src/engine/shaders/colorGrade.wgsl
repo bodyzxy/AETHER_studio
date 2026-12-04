@@ -20,7 +20,7 @@ struct NodeUniform {
     v15: vec4<f32>, // hue_sat[4..7]
     v16: vec4<f32>, // hue_lum[0..3]
     v17: vec4<f32>, // hue_lum[4..7]
-    v18: vec4<f32>, // film_grain, halation, 0, 0
+    v18: vec4<f32>, // film_grain, halation, clarity, sharpen
 };
 
 struct GradeSceneUniforms {
@@ -334,6 +334,40 @@ fn eval_node(src_srgb: vec3<f32>, uv: vec2<f32>, n: NodeUniform) -> vec3<f32> {
     let lut_id = i32(round(n.v6.y));
     if (lut_id > 0 && n.v1.w > 0.001) {
         out_c = mix(out_c, apply_film_lut(out_c, lut_id), n.v1.w);
+    }
+
+    // Real-time GPU Clarity & Contrast Adaptive Sharpening (CAS)
+    let clar = n.v18.z;
+    let sharp = n.v18.w;
+    if (abs(clar) > 0.001 || sharp > 0.001) {
+        let texel = vec2<f32>(1.0) / max(vec2<f32>(textureDimensions(frame_tex)), vec2<f32>(1.0));
+        let l_center = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv, 0.0).rgb);
+
+        if (sharp > 0.001) {
+            let l_n = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv + vec2<f32>(0.0, -texel.y), 0.0).rgb);
+            let l_s = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv + vec2<f32>(0.0, texel.y), 0.0).rgb);
+            let l_w = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv + vec2<f32>(-texel.x, 0.0), 0.0).rgb);
+            let l_e = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv + vec2<f32>(texel.x, 0.0), 0.0).rgb);
+            let mn = min(l_center, min(min(l_n, l_s), min(l_w, l_e)));
+            let mx = max(l_center, max(max(l_n, l_s), max(l_w, l_e)));
+            let avg4 = 0.25 * (l_n + l_s + l_w + l_e);
+            let noise_gate = smoothstep(0.015, 0.065, mx - mn);
+            let anti_ring = clamp(min(mn, 1.0 - mx) * 2.0 + 0.08, 0.0, 1.0);
+            let detail_delta = (l_center - avg4) * sharp * 2.2 * noise_gate * anti_ring;
+            out_c = clamp(out_c + vec3<f32>(detail_delta), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+
+        if (abs(clar) > 0.001) {
+            let wide = texel * 4.5;
+            let b1 = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv + vec2<f32>(wide.x, wide.y), 0.0).rgb);
+            let b2 = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv + vec2<f32>(-wide.x, wide.y), 0.0).rgb);
+            let b3 = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv + vec2<f32>(wide.x, -wide.y), 0.0).rgb);
+            let b4 = luma_rec709(textureSampleLevel(frame_tex, frame_sampler, uv + vec2<f32>(-wide.x, -wide.y), 0.0).rgb);
+            let l_blur = 0.25 * (b1 + b2 + b3 + b4);
+            let mid_w = max(0.15, 1.0 - abs(l_center - 0.5) * 1.4);
+            let clar_delta = (l_center - l_blur) * clar * 0.85 * mid_w;
+            out_c = clamp(out_c + vec3<f32>(clar_delta), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
     }
 
     // Optical Halation (35mm crimson highlight bloom)

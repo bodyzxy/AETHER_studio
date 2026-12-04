@@ -171,8 +171,8 @@ function packSceneUniforms(
 
     out[base + 72] = p.filmGrain;
     out[base + 73] = p.halation;
-    out[base + 74] = 0;
-    out[base + 75] = 0;
+    out[base + 74] = p.clarity ?? 0;
+    out[base + 75] = p.sharpen ?? 0;
   }
 
   return out;
@@ -413,6 +413,37 @@ vec3 evalNode(vec3 srcSrgb, int idx) {
   int lid = int(floor(v6.y + 0.5));
   if (lid > 0 && v1.w > 0.001) outC = mix(outC, filmLut(outC, lid), v1.w);
 
+  if (abs(v18.z) > 0.001 || v18.w > 0.001) {
+    vec2 texel = vec2(1.0) / max(vec2(textureSize(u_tex, 0)), vec2(1.0));
+    float lCenter = luma(texture(u_tex, v_uv).rgb);
+
+    if (v18.w > 0.001) {
+      float lN = luma(texture(u_tex, v_uv + vec2(0.0, -texel.y)).rgb);
+      float lS = luma(texture(u_tex, v_uv + vec2(0.0, texel.y)).rgb);
+      float lW = luma(texture(u_tex, v_uv + vec2(-texel.x, 0.0)).rgb);
+      float lE = luma(texture(u_tex, v_uv + vec2(texel.x, 0.0)).rgb);
+      float mn = min(lCenter, min(min(lN, lS), min(lW, lE)));
+      float mx = max(lCenter, max(max(lN, lS), max(lW, lE)));
+      float avg4 = 0.25 * (lN + lS + lW + lE);
+      float noiseGate = smoothstep(0.015, 0.065, mx - mn);
+      float antiRing = clamp(min(mn, 1.0 - mx) * 2.0 + 0.08, 0.0, 1.0);
+      float detailDelta = (lCenter - avg4) * v18.w * 2.2 * noiseGate * antiRing;
+      outC = clamp(outC + vec3(detailDelta), 0.0, 1.0);
+    }
+
+    if (abs(v18.z) > 0.001) {
+      vec2 wide = texel * 4.5;
+      float b1 = luma(texture(u_tex, v_uv + vec2(wide.x, wide.y)).rgb);
+      float b2 = luma(texture(u_tex, v_uv + vec2(-wide.x, wide.y)).rgb);
+      float b3 = luma(texture(u_tex, v_uv + vec2(wide.x, -wide.y)).rgb);
+      float b4 = luma(texture(u_tex, v_uv + vec2(-wide.x, -wide.y)).rgb);
+      float lBlur = 0.25 * (b1 + b2 + b3 + b4);
+      float midW = max(0.15, 1.0 - abs(lCenter - 0.5) * 1.4);
+      float clarDelta = (lCenter - lBlur) * v18.z * 0.85 * midW;
+      outC = clamp(outC + vec3(clarDelta), 0.0, 1.0);
+    }
+  }
+
   if (v18.y > 0.001) {
     vec2 rOff = vec2(0.006, 0.010);
     vec3 t1 = texture(u_tex, v_uv + vec2(rOff.x, 0.0)).rgb;
@@ -504,9 +535,17 @@ export class GpuGradingRenderer {
   private glProgram: WebGLProgram | null = null;
   private glTex: WebGLTexture | null = null;
   private glLutTex: WebGLTexture | null = null;
+  private glUniTex: WebGLUniformLocation | null = null;
+  private glUniLut: WebGLUniformLocation | null = null;
+  private glUniHeader: WebGLUniformLocation | null = null;
+  private glUniNodes: WebGLUniformLocation | null = null;
 
   private activeLut: ParsedCubeLut = createIdentityCubeLut(2);
   private frameCounter = 0;
+  private cachedUniforms: Float32Array<ArrayBuffer> | null = null;
+  private cachedSceneRef: GradeSceneState | null = null;
+  private cachedUniformLutKey = '';
+  private cachedHasGrain = false;
 
   private scopeCanvas: HTMLCanvasElement;
   private scopeCtx: CanvasRenderingContext2D | null;
@@ -514,14 +553,15 @@ export class GpuGradingRenderer {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.scopeCanvas = document.createElement('canvas');
-    this.scopeCanvas.width = 96;
-    this.scopeCanvas.height = 48;
+    this.scopeCanvas.width = 64;
+    this.scopeCanvas.height = 36;
     this.scopeCtx = this.scopeCanvas.getContext('2d', { willReadFrequently: true });
   }
 
   public setCustomLut(lut: ParsedCubeLut | null) {
     this.activeLut = lut ?? createIdentityCubeLut(2);
     this.uploadedLutKey = '';
+    this.cachedUniforms = null;
   }
 
   async init(): Promise<ActiveBackend> {
@@ -561,7 +601,13 @@ export class GpuGradingRenderer {
       }
     }
 
-    const gl = this.canvas.getContext('webgl2', { preserveDrawingBuffer: true });
+    const gl = this.canvas.getContext('webgl2', {
+      preserveDrawingBuffer: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+    });
     if (gl) {
       this.gl = gl;
       this.initWebGL2(gl);
@@ -585,6 +631,10 @@ export class GpuGradingRenderer {
     gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, GLSL_FS));
     gl.linkProgram(prog);
     this.glProgram = prog;
+    this.glUniTex = gl.getUniformLocation(prog, 'u_tex');
+    this.glUniLut = gl.getUniformLocation(prog, 'u_customLut');
+    this.glUniHeader = gl.getUniformLocation(prog, 'u_header');
+    this.glUniNodes = gl.getUniformLocation(prog, 'u_nodes');
 
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -658,7 +708,13 @@ export class GpuGradingRenderer {
     }
   }
 
-  renderFrame(source: TexImageSource, sourceWidth: number, sourceHeight: number, scene: GradeSceneState): ScopeTelemetry | null {
+  renderFrame(
+    source: TexImageSource,
+    sourceWidth: number,
+    sourceHeight: number,
+    scene: GradeSceneState,
+    sampleScopes = false,
+  ): ScopeTelemetry | null {
     if (sourceWidth === 0 || sourceHeight === 0) return null;
     this.frameCounter = (this.frameCounter + 1) % 1000;
     const scale = Math.min(1, 1920 / Math.max(sourceWidth, sourceHeight));
@@ -668,7 +724,20 @@ export class GpuGradingRenderer {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
     }
-    const uniforms = packSceneUniforms(scene, this.activeLut, this.frameCounter);
+    const lutCacheKey = `${this.activeLut.id}-${this.activeLut.size}`;
+    let uniforms = this.cachedUniforms;
+    if (
+      !uniforms ||
+      this.cachedSceneRef !== scene ||
+      this.cachedUniformLutKey !== lutCacheKey ||
+      this.cachedHasGrain
+    ) {
+      uniforms = packSceneUniforms(scene, this.activeLut, this.frameCounter);
+      this.cachedUniforms = uniforms;
+      this.cachedSceneRef = scene;
+      this.cachedUniformLutKey = lutCacheKey;
+      this.cachedHasGrain = scene.nodes.some((n) => n.enabled && n.params.filmGrain > 0.001);
+    }
 
     if (this.backend === 'WebGPU' && this.gpuDevice && this.gpuContext && this.gpuPipeline && this.gpuUniformBuffer) {
       try {
@@ -695,10 +764,16 @@ export class GpuGradingRenderer {
           pass.draw(6);
           pass.end();
           this.gpuDevice.queue.submit([encoder.finish()]);
-          return this.sampleScopesFromCanvas();
+          return sampleScopes ? this.sampleScopesFromCanvas() : null;
         }
       } catch {
-        const gl = this.canvas.getContext('webgl2', { preserveDrawingBuffer: true });
+        const gl = this.canvas.getContext('webgl2', {
+          preserveDrawingBuffer: false,
+          antialias: false,
+          depth: false,
+          stencil: false,
+          powerPreference: 'high-performance',
+        });
         if (gl) {
           this.gl = gl;
           this.initWebGL2(gl);
@@ -717,20 +792,19 @@ export class GpuGradingRenderer {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.glTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      gl.uniform1i(gl.getUniformLocation(this.glProgram, 'u_tex'), 0);
+      gl.uniform1i(this.glUniTex, 0);
 
-      const lutKey = `${this.activeLut.id}-${this.activeLut.size}`;
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_3D, this.glLutTex);
-      if (this.uploadedLutKey !== lutKey) {
+      if (this.uploadedLutKey !== lutCacheKey) {
         const sz = this.activeLut.size;
         gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA, sz, sz, sz, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.activeLut.rgba8);
-        this.uploadedLutKey = lutKey;
+        this.uploadedLutKey = lutCacheKey;
       }
-      gl.uniform1i(gl.getUniformLocation(this.glProgram, 'u_customLut'), 1);
+      gl.uniform1i(this.glUniLut, 1);
 
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_header'), uniforms.subarray(0, HEADER_VEC4S * 4));
-      gl.uniform4fv(gl.getUniformLocation(this.glProgram, 'u_nodes'), uniforms.subarray(HEADER_VEC4S * 4));
+      gl.uniform4fv(this.glUniHeader, uniforms.subarray(0, HEADER_VEC4S * 4));
+      gl.uniform4fv(this.glUniNodes, uniforms.subarray(HEADER_VEC4S * 4));
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     } else {
       const ctx2d = this.canvas.getContext('2d');
@@ -739,7 +813,7 @@ export class GpuGradingRenderer {
       }
     }
 
-    return this.sampleScopesFromCanvas();
+    return sampleScopes ? this.sampleScopesFromCanvas() : null;
   }
 
   async captureGradedBlob(

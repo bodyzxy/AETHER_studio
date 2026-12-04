@@ -73,6 +73,21 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   const isVideo = mediaElement instanceof HTMLVideoElement;
 
+  const sceneRef = useRef(scene);
+  const mediaRef = useRef(mediaElement);
+  const isPlayingRef = useRef(isPlaying);
+  const onScopesUpdateRef = useRef(onScopesUpdate);
+  const forceDrawRef = useRef(true);
+
+  sceneRef.current = scene;
+  mediaRef.current = mediaElement;
+  isPlayingRef.current = isPlaying;
+  onScopesUpdateRef.current = onScopesUpdate;
+
+  useEffect(() => {
+    forceDrawRef.current = true;
+  }, [scene, mediaElement, isPlaying]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -80,7 +95,10 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     const renderer = new GpuGradingRenderer(canvas);
     rendererRef.current = renderer;
     rendererRefExternal.current = renderer;
-    renderer.init().then((b) => onBackendReady(b));
+    renderer.init().then((b) => {
+      forceDrawRef.current = true;
+      onBackendReady(b);
+    });
   }, [canvasRefExternal, onBackendReady, rendererRefExternal]);
 
   useEffect(() => {
@@ -103,23 +121,80 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   useEffect(() => {
     let raf = 0;
-    let frameCounter = 0;
+    let lastScene: GradeSceneState | null = null;
+    let lastMedia: HTMLVideoElement | HTMLImageElement | null = null;
+    let lastVideoTime = -1;
+    let lastScopeSampleAt = 0;
+    let pendingPausedScope = false;
 
-    const renderLoop = () => {
-      frameCounter += 1;
+    const renderLoop = (now: number) => {
       const renderer = rendererRef.current;
+      const media = mediaRef.current;
+      const currScene = sceneRef.current;
+      const playing = isPlayingRef.current;
 
-      if (renderer && mediaElement) {
-        if (mediaElement instanceof HTMLVideoElement && mediaElement.readyState >= 2) {
-          const vw = mediaElement.videoWidth || 1280;
-          const vh = mediaElement.videoHeight || 720;
-          const scopes = renderer.renderFrame(mediaElement, vw, vh, scene);
-          if (frameCounter % 2 === 0) onScopesUpdate(scopes);
-        } else if (mediaElement instanceof HTMLImageElement && mediaElement.complete) {
-          const iw = mediaElement.naturalWidth || 1280;
-          const ih = mediaElement.naturalHeight || 720;
-          const scopes = renderer.renderFrame(mediaElement, iw, ih, scene);
-          if (frameCounter % 6 === 0) onScopesUpdate(scopes);
+      if (renderer && media) {
+        if (media instanceof HTMLVideoElement && media.readyState >= 2) {
+          const vt = media.currentTime;
+          const sceneChanged = currScene !== lastScene || media !== lastMedia || forceDrawRef.current;
+          const frameChanged = vt !== lastVideoTime;
+
+          if (sceneChanged || frameChanged) {
+            forceDrawRef.current = false;
+            lastScene = currScene;
+            lastMedia = media;
+            lastVideoTime = vt;
+
+            const shouldSample = playing
+              ? now - lastScopeSampleAt >= 180
+              : sceneChanged && !pendingPausedScope
+                ? now - lastScopeSampleAt >= 110
+                : false;
+
+            const vw = media.videoWidth || 1280;
+            const vh = media.videoHeight || 720;
+            const scopes = renderer.renderFrame(media, vw, vh, currScene, shouldSample);
+            if (shouldSample && scopes) {
+              lastScopeSampleAt = now;
+              pendingPausedScope = false;
+              onScopesUpdateRef.current(scopes);
+            } else if (!playing && sceneChanged) {
+              pendingPausedScope = true;
+            }
+          } else if (!playing && pendingPausedScope && now - lastScopeSampleAt >= 110) {
+            // Sample scopes once after rapid paused slider drags settle
+            pendingPausedScope = false;
+            lastScopeSampleAt = now;
+            const vw = media.videoWidth || 1280;
+            const vh = media.videoHeight || 720;
+            const scopes = renderer.renderFrame(media, vw, vh, currScene, true);
+            if (scopes) onScopesUpdateRef.current(scopes);
+          }
+        } else if (media instanceof HTMLImageElement && media.complete) {
+          const sceneChanged = currScene !== lastScene || media !== lastMedia || forceDrawRef.current;
+          if (sceneChanged) {
+            forceDrawRef.current = false;
+            lastScene = currScene;
+            lastMedia = media;
+            const shouldSample = now - lastScopeSampleAt >= 110;
+            const iw = media.naturalWidth || 1280;
+            const ih = media.naturalHeight || 720;
+            const scopes = renderer.renderFrame(media, iw, ih, currScene, shouldSample);
+            if (shouldSample && scopes) {
+              lastScopeSampleAt = now;
+              pendingPausedScope = false;
+              onScopesUpdateRef.current(scopes);
+            } else {
+              pendingPausedScope = true;
+            }
+          } else if (pendingPausedScope && now - lastScopeSampleAt >= 110) {
+            pendingPausedScope = false;
+            lastScopeSampleAt = now;
+            const iw = media.naturalWidth || 1280;
+            const ih = media.naturalHeight || 720;
+            const scopes = renderer.renderFrame(media, iw, ih, currScene, true);
+            if (scopes) onScopesUpdateRef.current(scopes);
+          }
         }
       }
 
@@ -128,7 +203,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
     raf = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(raf);
-  }, [mediaElement, onScopesUpdate, scene]);
+  }, []);
 
   const toggleFullscreen = async () => {
     const next = !isFullscreen;

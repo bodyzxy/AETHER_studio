@@ -64,9 +64,11 @@ export interface NodeGradeParams {
   hueSat: EightBand;      // 0.0 .. 2.0 (default 1.0)
   hueLum: EightBand;      // -0.5 .. 0.5 (default 0.0)
 
-  // Film Texture Effects
+  // Film Texture Effects & GPU Clarity Enhancement
   filmGrain: number;      // 0.0 .. 1.0
   halation: number;       // 0.0 .. 1.0
+  clarity: number;        // -0.5 .. 1.0 (local micro-contrast)
+  sharpen: number;        // 0.0 .. 1.0 (CAS adaptive sharpening)
 }
 
 export interface GradeNode {
@@ -258,6 +260,8 @@ export function createDefaultNodeParams(overrides?: Partial<NodeGradeParams>): N
     hueLum: [0, 0, 0, 0, 0, 0, 0, 0],
     filmGrain: 0,
     halation: 0,
+    clarity: 0,
+    sharpen: 0,
     ...overrides,
   };
 }

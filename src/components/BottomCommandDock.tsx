@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sun, Palette, Activity, Film, Aperture, X, Upload, Pipette, Eye, Sliders } from 'lucide-react';
+import { Sun, Palette, Activity, Film, Aperture, X, Upload, Pipette, Eye, Sliders, Sparkles } from 'lucide-react';
 import {
   LUT_PRESETS,
   type EightBand,
@@ -27,7 +27,7 @@ interface BottomCommandDockProps {
 }
 
 const DOCK_ITEMS: { id: ToolDockTab; label: string; icon: React.ReactNode }[] = [
-  { id: 'light', label: '曝光影调', icon: <Sun size={14} /> },
+  { id: 'light', label: '曝光画质', icon: <Sun size={14} /> },
   { id: 'balance', label: '色彩平衡', icon: <Palette size={14} /> },
   { id: 'curves', label: '电影曲线', icon: <Activity size={14} /> },
   { id: 'hsl', label: 'HSL 分区', icon: <Sliders size={14} /> },
@@ -198,11 +198,63 @@ export const BottomCommandDock: React.FC<BottomCommandDockProps> = ({
             </div>
 
             {activeTab === 'light' && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 18px' }}>
-                <PrecisionSlider label="曝光 Exposure (EV)" value={params.exposure} min={-2} max={2} step={0.02} defaultValue={0} onChange={(v) => onUpdateNodeParams({ exposure: v })} />
-                <PrecisionSlider label="反差 Contrast" value={params.contrast} min={0.5} max={1.8} step={0.02} defaultValue={1} onChange={(v) => onUpdateNodeParams({ contrast: v })} />
-                <PrecisionSlider label="高光 Highlights" value={params.highlights} min={-1} max={1} step={0.02} defaultValue={0} onChange={(v) => onUpdateNodeParams({ highlights: v })} />
-                <PrecisionSlider label="阴影 Shadows" value={params.shadows} min={-1} max={1} step={0.02} defaultValue={0} onChange={(v) => onUpdateNodeParams({ shadows: v })} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 18px' }}>
+                  <PrecisionSlider label="曝光 Exposure (EV)" value={params.exposure} min={-2} max={2} step={0.02} defaultValue={0} onChange={(v) => onUpdateNodeParams({ exposure: v })} />
+                  <PrecisionSlider label="反差 Contrast" value={params.contrast} min={0.5} max={1.8} step={0.02} defaultValue={1} onChange={(v) => onUpdateNodeParams({ contrast: v })} />
+                  <PrecisionSlider label="高光 Highlights" value={params.highlights} min={-1} max={1} step={0.02} defaultValue={0} onChange={(v) => onUpdateNodeParams({ highlights: v })} />
+                  <PrecisionSlider label="阴影 Shadows" value={params.shadows} min={-1} max={1} step={0.02} defaultValue={0} onChange={(v) => onUpdateNodeParams({ shadows: v })} />
+                </div>
+
+                <div
+                  style={{
+                    borderTop: '1px solid rgba(148, 163, 184, 0.22)',
+                    paddingTop: 10,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 11, fontWeight: 650, color: 'var(--text-secondary)' }}>
+                      GPU 实时画质增强（CAS 自适应锐化 + 微反差纹理重建）
+                    </span>
+                    <GlassButton
+                      active={(params.sharpen ?? 0) > 0.05 || (params.clarity ?? 0) > 0.05}
+                      onClick={() => {
+                        const isEnhanced = (params.sharpen ?? 0) > 0.05 || (params.clarity ?? 0) > 0.05;
+                        onUpdateNodeParams(
+                          isEnhanced ? { sharpen: 0, clarity: 0 } : { sharpen: 0.58, clarity: 0.26 },
+                        );
+                      }}
+                      style={{ padding: '4px 10px', fontSize: 11 }}
+                      title="一键开启/关闭 CAS 画质清晰度增强（不增噪点与白边，播放依然流畅）"
+                    >
+                      <Sparkles size={11.5} />
+                      <span>{(params.sharpen ?? 0) > 0.05 ? '已开启画质增强' : '一键增强画质'}</span>
+                    </GlassButton>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px 18px' }}>
+                    <PrecisionSlider
+                      label="清晰度增强 CAS Sharpen"
+                      value={params.sharpen ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      defaultValue={0}
+                      onChange={(v) => onUpdateNodeParams({ sharpen: v })}
+                    />
+                    <PrecisionSlider
+                      label="微反差 Clarity"
+                      value={params.clarity ?? 0}
+                      min={-0.5}
+                      max={1}
+                      step={0.02}
+                      defaultValue={0}
+                      onChange={(v) => onUpdateNodeParams({ clarity: v })}
+                    />
+                  </div>
+                </div>
               </div>
             )}
 

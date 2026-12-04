@@ -134,7 +134,6 @@ export const App: React.FC = () => {
   const [nodeGraphOpen, setNodeGraphOpen] = useState<boolean>(false);
   const [timelineOpen, setTimelineOpen] = useState<boolean>(false);
   const [backend, setBackend] = useState<ActiveBackend>('WebGPU');
-  const [scopes, setScopes] = useState<ScopeTelemetry | null>(null);
 
   const [exportOpen, setExportOpen] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
@@ -147,6 +146,22 @@ export const App: React.FC = () => {
   const [playheadTime, setPlayheadTime] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [poolTick, setPoolTick] = useState<number>(0); // Triggers re-evaluation when a pooled video finishes decoding
+
+  const scopeListenerRef = useRef<((s: ScopeTelemetry | null) => void) | null>(null);
+  const lastScopeRef = useRef<ScopeTelemetry | null>(null);
+  const handleScopesFrame = useCallback((s: ScopeTelemetry | null) => {
+    lastScopeRef.current = s;
+    scopeListenerRef.current?.(s);
+  }, []);
+  const registerScopeListener = useCallback((fn: ((s: ScopeTelemetry | null) => void) | null) => {
+    scopeListenerRef.current = fn;
+    if (fn && lastScopeRef.current) fn(lastScopeRef.current);
+  }, []);
+
+  const playheadRef = useRef<number>(0);
+  if (!isPlaying) playheadRef.current = playheadTime;
+  const manualSeekTokenRef = useRef<number>(0);
+  const totalDurationRef = useRef<number>(5);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewportCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -323,7 +338,7 @@ export const App: React.FC = () => {
         if (seg.trackId !== tr.id) continue;
         const dur = getSegmentTimelineDuration(seg);
         if (playheadTime >= seg.timelineStart && playheadTime <= seg.timelineStart + dur) {
-          return { seg, track: tr, localTime: playheadTime - seg.timelineStart, segDur: dur };
+          return { seg, track: tr, localTime: playheadTime - seg.timelineStart, segDur: dur, segTimelineStart: seg.timelineStart };
         }
       }
     }
@@ -334,7 +349,7 @@ export const App: React.FC = () => {
         if (seg.trackId !== mainTrack.id) continue;
         const dur = getSegmentTimelineDuration(seg);
         if (playheadTime >= acc && playheadTime <= acc + dur) {
-          return { seg, track: mainTrack, localTime: playheadTime - acc, segDur: dur };
+          return { seg, track: mainTrack, localTime: playheadTime - acc, segDur: dur, segTimelineStart: acc };
         }
         acc += dur;
       }
@@ -347,6 +362,7 @@ export const App: React.FC = () => {
           track: tracks.find((t) => t.id === first.trackId) ?? mainTrack,
           localTime: 0,
           segDur: getSegmentTimelineDuration(first),
+          segTimelineStart: first.trackId === mainTrack?.id ? 0 : first.timelineStart,
         }
       : null;
   }, [playheadTime, tracks, videoSegments]);
@@ -424,10 +440,18 @@ export const App: React.FC = () => {
     return Math.max(0.5, vMain, vSubMax, aMax);
   }, [audioSegments, tracks, videoSegments]);
 
+  totalDurationRef.current = totalDuration;
+  const activeVisualRef = useRef(activeVisualState);
+  activeVisualRef.current = activeVisualState;
+  const mediaElRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
+  mediaElRef.current = mediaEl;
+
   useEffect(() => {
-    if (selectedNode) {
+    if (!selectedNode) return;
+    const timer = window.setTimeout(() => {
       void syncGradeToRust(selectedNode.params, splitEnabled, splitPosition, 0);
-    }
+    }, 120);
+    return () => window.clearTimeout(timer);
   }, [selectedNode, splitEnabled, splitPosition]);
 
   useEffect(() => {
@@ -442,6 +466,9 @@ export const App: React.FC = () => {
     renderer.setCustomLut(activeCustomLut);
   }, [customLuts, nodes, selectedNode]);
 
+  const lastAppliedSegIdRef = useRef<string | null>(null);
+  const lastAppliedSeekTokenRef = useRef<number>(-1);
+
   useEffect(() => {
     if (!isPlaying) {
       mediaPoolRef.current.forEach((el) => {
@@ -452,21 +479,65 @@ export const App: React.FC = () => {
     }
 
     let last = performance.now();
+    let lastUiSync = last;
     let raf = 0;
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
-      setPlayheadTime((prev) => {
-        const next = prev + dt;
-        return next >= totalDuration ? 0 : next;
-      });
+
+      const vs = activeVisualRef.current;
+      const el = mediaElRef.current;
+      const durTotal = totalDurationRef.current;
+
+      if (el instanceof HTMLVideoElement && vs && !el.paused && el.readyState >= 2) {
+        const speed = Math.max(0.25, vs.seg.playbackRate || 1);
+        const derivedTime = vs.segTimelineStart + Math.max(0, el.currentTime - vs.seg.sourceIn) / speed;
+        const fadeMul = computeFadeMultiplier(
+          Math.max(0, derivedTime - vs.segTimelineStart),
+          vs.segDur,
+          vs.seg.fadeInSec,
+          vs.seg.fadeOutSec,
+        );
+        const targetVol = Math.max(0, Math.min(1, vs.seg.volume * fadeMul));
+        if (Math.abs(el.volume - targetVol) > 0.02) el.volume = targetVol;
+
+        if (el.ended || el.currentTime >= vs.seg.sourceOut - 0.02) {
+          const segEnd = vs.segTimelineStart + vs.segDur;
+          const nextPos = segEnd >= durTotal - 0.05 ? 0 : segEnd + 0.015;
+          playheadRef.current = nextPos;
+          manualSeekTokenRef.current += 1;
+          lastUiSync = now;
+          setPlayheadTime(nextPos);
+        } else {
+          playheadRef.current = derivedTime;
+          if (now - lastUiSync >= 42) {
+            lastUiSync = now;
+            setPlayheadTime(derivedTime);
+          }
+        }
+      } else {
+        const nextPos = playheadRef.current + dt;
+        if (nextPos >= durTotal) {
+          playheadRef.current = 0;
+          manualSeekTokenRef.current += 1;
+          lastUiSync = now;
+          setPlayheadTime(0);
+        } else {
+          playheadRef.current = nextPos;
+          if (now - lastUiSync >= 42) {
+            lastUiSync = now;
+            setPlayheadTime(nextPos);
+          }
+        }
+      }
+
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, totalDuration]);
+  }, [isPlaying]);
 
-  // Sync active pooled <video> element + pause inactive ones
+  // Sync active pooled <video> element + pause inactive ones (hardware video drives clock during playback)
   useEffect(() => {
     mediaPoolRef.current.forEach((el) => {
       if (el instanceof HTMLVideoElement && el !== mediaEl && !el.paused) {
@@ -482,14 +553,28 @@ export const App: React.FC = () => {
     const fadeMul = computeFadeMultiplier(localTime, segDur, seg.fadeInSec, seg.fadeOutSec);
     mediaEl.muted = seg.muted || seg.audioDetached || Boolean(track?.muted);
     mediaEl.volume = Math.max(0, Math.min(1, seg.volume * fadeMul));
-    mediaEl.playbackRate = speed;
+    if (Math.abs(mediaEl.playbackRate - speed) > 0.01) mediaEl.playbackRate = speed;
 
-    const threshold = isPlaying ? 0.25 * speed : 0.015;
-    if (Math.abs(mediaEl.currentTime - sourceTime) > threshold) {
-      mediaEl.currentTime = sourceTime;
-    }
-    if (isPlaying && mediaEl.paused) {
-      void mediaEl.play().catch(() => {});
+    const segChanged = lastAppliedSegIdRef.current !== seg.id;
+    const manualSought = lastAppliedSeekTokenRef.current !== manualSeekTokenRef.current;
+
+    if (!isPlaying) {
+      if (Math.abs(mediaEl.currentTime - sourceTime) > 0.015) {
+        mediaEl.currentTime = sourceTime;
+      }
+      lastAppliedSegIdRef.current = seg.id;
+      lastAppliedSeekTokenRef.current = manualSeekTokenRef.current;
+    } else {
+      if (segChanged || manualSought) {
+        if (Math.abs(mediaEl.currentTime - sourceTime) > 0.04) {
+          mediaEl.currentTime = sourceTime;
+        }
+        lastAppliedSegIdRef.current = seg.id;
+        lastAppliedSeekTokenRef.current = manualSeekTokenRef.current;
+      }
+      if (mediaEl.paused) {
+        void mediaEl.play().catch(() => {});
+      }
     }
   }, [activeVisualState, isPlaying, mediaEl]);
 
@@ -516,7 +601,7 @@ export const App: React.FC = () => {
     audEl.muted = activeAudio.muted || Boolean(aTrack?.muted);
     audEl.volume = Math.max(0, Math.min(1, activeAudio.volume * fadeMul));
     const targetTime = activeAudio.sourceIn + localTime * activeAudio.playbackRate;
-    if (Math.abs(audEl.currentTime - targetTime) > 0.22) {
+    if (Math.abs(audEl.currentTime - targetTime) > (isPlaying ? 0.55 : 0.03)) {
       audEl.currentTime = targetTime;
     }
     if (isPlaying && audEl.paused) {
@@ -639,7 +724,7 @@ export const App: React.FC = () => {
   );
 
   const populateSegmentThumbnails = useCallback((url: string, dur: number) => {
-    void extractVideoThumbnails(url, dur, 18).then((thumbs) => {
+    void extractVideoThumbnails(url, dur, 12).then((thumbs) => {
       if (thumbs.length === 0) return;
       thumbCacheRef.current.set(url, thumbs);
       setVideoSegments((prev) =>
@@ -994,6 +1079,8 @@ export const App: React.FC = () => {
   };
 
   const handleSeek = (t: number) => {
+    playheadRef.current = t;
+    manualSeekTokenRef.current += 1;
     setPlayheadTime(t);
     const mainTrack = tracks.find((tr) => tr.kind === 'video' && tr.isMain);
     let acc = 0;
@@ -1391,7 +1478,7 @@ export const App: React.FC = () => {
             onDropFile={loadLocalFile}
             onImportMedia={() => fileInputRef.current?.click()}
             onBackendReady={setBackend}
-            onScopesUpdate={setScopes}
+            onScopesUpdate={handleScopesFrame}
             canvasRefExternal={viewportCanvasRef}
             rendererRefExternal={rendererRef}
           />
@@ -1516,7 +1603,7 @@ export const App: React.FC = () => {
         </div>
 
         <RightTelemetryStack
-          scopes={scopes}
+          registerScopeListener={registerScopeListener}
           nodes={nodes}
           outputInputIds={outputInputIds}
           selectedNodeId={selectedNode?.id ?? ''}
