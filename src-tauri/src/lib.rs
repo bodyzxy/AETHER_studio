@@ -121,9 +121,18 @@ async fn write_export_chunk(
     Ok(())
 }
 
+fn resolve_ffmpeg_bin() -> &'static str {
+    for candidate in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
+        if std::path::Path::new(candidate).exists() {
+            return candidate;
+        }
+    }
+    "ffmpeg"
+}
+
 #[tauri::command]
 async fn check_ffmpeg_available() -> bool {
-    Command::new("ffmpeg")
+    Command::new(resolve_ffmpeg_bin())
         .arg("-version")
         .output()
         .map(|o| o.status.success())
@@ -138,7 +147,7 @@ async fn transcode_video_file(
     bitrate_mbps: u32,
 ) -> Result<(), String> {
     let bitrate_arg = format!("{}M", bitrate_mbps.max(4));
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(resolve_ffmpeg_bin());
     cmd.arg("-y").arg("-i").arg(&temp_input);
 
     match format_id.as_str() {
