@@ -213,6 +213,7 @@ export const RightTelemetryStack: React.FC<RightTelemetryStackProps> = ({
       style={{
         width: 268,
         height: '100%',
+        minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
         gap: 10,

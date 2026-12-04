@@ -527,6 +527,7 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
       exit={{ opacity: 0, y: 10 }}
       transition={{ duration: 0.16 }}
       style={{
+        width: '100%',
         flexShrink: 0,
         background: 'rgba(245, 248, 252, 0.90)',
         backdropFilter: 'blur(24px)',

@@ -83,7 +83,7 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
 
   // '+' Quick Add Popover on a node's right edge
   const [addPopoverForId, setAddPopoverForId] = useState<string | null>(null);
-  const [dockHeight, setDockHeight] = useState<number>(275);
+  const [dockHeight, setDockHeight] = useState<number>(235);
 
   const plan = useMemo(() => compileDagPlan(nodes, outputInputIds), [nodes, outputInputIds]);
 
@@ -152,9 +152,11 @@ export const NodeGraphDock: React.FC<NodeGraphDockProps> = ({
       transition={{ type: 'spring', stiffness: 380, damping: 32 }}
       className="glass-panel"
       style={{
+        width: '100%',
+        flexShrink: 0,
         height: dockHeight,
-        minHeight: 200,
-        maxHeight: 460,
+        minHeight: 190,
+        maxHeight: 440,
         padding: '10px 14px 12px',
         display: 'flex',
         flexDirection: 'column',

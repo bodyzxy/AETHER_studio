@@ -1440,181 +1440,207 @@ export const App: React.FC = () => {
           flex: 1,
           minHeight: 0,
           display: 'flex',
-          alignItems: 'stretch',
-          gap: 12,
+          flexDirection: 'column',
+          gap: 8,
           padding: '6px 20px 8px',
         }}
       >
-        <LeftClipLookRail
-          clips={clips}
-          activeClipId={activeClip?.id ?? null}
-          onSelectClip={mountClipToViewport}
-          onImportMedia={() => fileInputRef.current?.click()}
-        />
-
-        <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <CinemaViewport
-            scene={scene}
-            selectedNode={selectedNode}
-            activeClip={activeClip}
-            mediaElement={mediaEl}
-            playheadTime={playheadTime}
-            totalDuration={totalDuration}
-            isPlaying={isPlaying}
-            eyedropperMode={eyedropperMode}
-            onEyedropperPick={handleEyedropperPick}
-            onCancelEyedropper={() => setEyedropperMode(null)}
-            onTogglePlay={() => setIsPlaying((p) => !p)}
-            onSeekZero={() => handleSeek(0)}
-            onSplitChange={setSplitPosition}
-            onMaskTransform={handleUpdateSelectedNodeParams}
-            onPolygonVertexMove={(idx, x, y) => {
-              if (!selectedNode) return;
-              const nextPoly = selectedNode.params.maskPolygon.map((pt, i) =>
-                i === idx ? ([x, y] as [number, number]) : pt,
-              );
-              handleUpdateSelectedNodeParams({ maskPolygon: nextPoly });
-            }}
-            onDropFile={loadLocalFile}
+        {/* Upper 3-Column Studio Row: Media Rail + Cinema Viewport + Scopes & Look Stack */}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 240,
+            display: 'flex',
+            alignItems: 'stretch',
+            gap: 12,
+          }}
+        >
+          <LeftClipLookRail
+            clips={clips}
+            activeClipId={activeClip?.id ?? null}
+            onSelectClip={mountClipToViewport}
             onImportMedia={() => fileInputRef.current?.click()}
-            onBackendReady={setBackend}
-            onScopesUpdate={handleScopesFrame}
-            canvasRefExternal={viewportCanvasRef}
-            rendererRefExternal={rendererRef}
           />
 
-          <AnimatePresence>
-            {nodeGraphOpen && (
-              <NodeGraphDock
-                nodes={nodes}
-                outputInputIds={outputInputIds}
-                selectedNodeId={selectedNode?.id ?? ''}
-                onClose={() => setNodeGraphOpen(false)}
-                onSelectNode={setSelectedNodeId}
-                onInsertAfterNode={handleInsertAfterNode}
-                onMoveNode={(id, x, y) =>
-                  mutateActiveSegment(
-                    (seg) => ({
-                      ...seg,
-                      nodes: seg.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
-                    }),
-                    800,
-                  )
-                }
-                onAddWire={handleAddWire}
-                onRemoveWire={handleRemoveWire}
-                onToggleNode={handleToggleNode}
-                onDeleteNode={handleDeleteNode}
-              />
-            )}
-          </AnimatePresence>
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <CinemaViewport
+              scene={scene}
+              selectedNode={selectedNode}
+              activeClip={activeClip}
+              mediaElement={mediaEl}
+              playheadTime={playheadTime}
+              totalDuration={totalDuration}
+              isPlaying={isPlaying}
+              eyedropperMode={eyedropperMode}
+              onEyedropperPick={handleEyedropperPick}
+              onCancelEyedropper={() => setEyedropperMode(null)}
+              onTogglePlay={() => setIsPlaying((p) => !p)}
+              onSeekZero={() => handleSeek(0)}
+              onSplitChange={setSplitPosition}
+              onMaskTransform={handleUpdateSelectedNodeParams}
+              onPolygonVertexMove={(idx, x, y) => {
+                if (!selectedNode) return;
+                const nextPoly = selectedNode.params.maskPolygon.map((pt, i) =>
+                  i === idx ? ([x, y] as [number, number]) : pt,
+                );
+                handleUpdateSelectedNodeParams({ maskPolygon: nextPoly });
+              }}
+              onDropFile={loadLocalFile}
+              onImportMedia={() => fileInputRef.current?.click()}
+              onBackendReady={setBackend}
+              onScopesUpdate={handleScopesFrame}
+              canvasRefExternal={viewportCanvasRef}
+              rendererRefExternal={rendererRef}
+            />
+          </div>
 
-          <AnimatePresence>
-            {timelineOpen && (
-              <TimelineTrack
-                tracks={tracks}
-                videoSegments={videoSegments}
-                audioSegments={audioSegments}
-                selectedSegId={selectedSegId}
-                selectedAudioId={selectedAudioId}
-                playheadTime={playheadTime}
-                totalDuration={totalDuration}
-                isPlaying={isPlaying}
-                canUndo={undoStack.length > 0}
-                canRedo={redoStack.length > 0}
-                onUndo={handleUndo}
-                onRedo={handleRedo}
-                onAddTrack={handleAddTrack}
-                onToggleTrackVisible={(trackId) => {
-                  pushHistory();
-                  setTracks((prev) => prev.map((t) => (t.id === trackId ? { ...t, visible: !t.visible } : t)));
-                }}
-                onToggleTrackMuted={(trackId) => {
-                  pushHistory();
-                  setTracks((prev) => prev.map((t) => (t.id === trackId ? { ...t, muted: !t.muted } : t)));
-                }}
-                onSelectVideoSeg={(id) => {
-                  setSelectedSegId(id);
-                  setSelectedAudioId(null);
-                  const seg = videoSegments.find((s) => s.id === id);
-                  if (seg?.nodes[0]) setSelectedNodeId(seg.nodes[0].id);
-                }}
-                onSelectAudioSeg={(id) => {
-                  setSelectedAudioId(id);
-                  setSelectedSegId(null);
-                }}
-                onSeek={handleSeek}
-                onTogglePlay={() => setIsPlaying((p) => !p)}
-                onSplitAtPlayhead={handleSplitAtPlayhead}
-                onDetachAudio={handleDetachAudio}
-                onToggleMuteSelected={handleToggleMuteSelected}
-                onDeleteSelected={handleDeleteSelected}
-                onMoveVideoSegment={handleMoveVideoSegment}
-                onTrimVideoSegment={(id, nextIn, nextOut, nextStart) => {
-                  pushHistory(700);
-                  setVideoSegments((prev) =>
-                    prev.map((s) =>
-                      s.id === id
-                        ? { ...s, sourceIn: nextIn, sourceOut: nextOut, timelineStart: nextStart ?? s.timelineStart }
-                        : s,
-                    ),
-                  );
-                }}
-                onUpdateVideoSegment={(id, patch) => {
-                  pushHistory(400);
-                  setVideoSegments((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
-                }}
-                onMoveAudioSegment={(id, nextStart, targetTrackId) => {
-                  pushHistory(700);
-                  setAudioSegments((prev) =>
-                    prev.map((a) =>
-                      a.id === id ? { ...a, timelineStart: nextStart, trackId: targetTrackId ?? a.trackId } : a,
-                    ),
-                  );
-                }}
-                onTrimAudioSegment={(id, nextIn, nextOut, nextStart) => {
-                  pushHistory(700);
-                  setAudioSegments((prev) =>
-                    prev.map((a) =>
-                      a.id === id ? { ...a, sourceIn: nextIn, sourceOut: nextOut, timelineStart: nextStart } : a,
-                    ),
-                  );
-                }}
-                onUpdateAudioSegment={(id, patch) => {
-                  pushHistory(400);
-                  setAudioSegments((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
-                }}
-                onDuplicateToSubTrack={handleDuplicateToSubTrack}
-                onDropExternalFileToTrack={handleDropExternalFileToTrack}
-                onDropClipIdToTrack={handleDropClipIdToTrack}
-                onToggleKeyframe={handleToggleKeyframe}
-                onDeleteKeyframe={(segId, kfId) => {
-                  pushHistory();
-                  setVideoSegments((prev) =>
-                    prev.map((s) =>
-                      s.id === segId ? { ...s, keyframes: s.keyframes.filter((k) => k.id !== kfId) } : s,
-                    ),
-                  );
-                }}
-                onClose={() => setTimelineOpen(false)}
-              />
-            )}
-          </AnimatePresence>
+          <RightTelemetryStack
+            registerScopeListener={registerScopeListener}
+            nodes={nodes}
+            outputInputIds={outputInputIds}
+            selectedNodeId={selectedNode?.id ?? ''}
+            onSelectNode={setSelectedNodeId}
+            onReorderNodes={handleReorderNodes}
+            onAddNode={handleAddNodeFromStack}
+            onToggleNode={handleToggleNode}
+            onDeleteNode={handleDeleteNode}
+            onOpenNodeGraph={() => setNodeGraphOpen((v) => !v)}
+            onJumpToTool={(tab) => setActiveTab(tab)}
+          />
         </div>
 
-        <RightTelemetryStack
-          registerScopeListener={registerScopeListener}
-          nodes={nodes}
-          outputInputIds={outputInputIds}
-          selectedNodeId={selectedNode?.id ?? ''}
-          onSelectNode={setSelectedNodeId}
-          onReorderNodes={handleReorderNodes}
-          onAddNode={handleAddNodeFromStack}
-          onToggleNode={handleToggleNode}
-          onDeleteNode={handleDeleteNode}
-          onOpenNodeGraph={() => setNodeGraphOpen((v) => !v)}
-          onJumpToTool={(tab) => setActiveTab(tab)}
-        />
+        {/* Lower Full-Width Workbench Dock (spans across Media Rail, Viewport, and Look Stack) */}
+        {(nodeGraphOpen || timelineOpen) && (
+          <div
+            style={{
+              flexShrink: 0,
+              width: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              maxHeight: nodeGraphOpen && timelineOpen ? '48vh' : '38vh',
+              overflowY: nodeGraphOpen && timelineOpen ? 'auto' : 'visible',
+            }}
+          >
+            <AnimatePresence>
+              {nodeGraphOpen && (
+                <NodeGraphDock
+                  nodes={nodes}
+                  outputInputIds={outputInputIds}
+                  selectedNodeId={selectedNode?.id ?? ''}
+                  onClose={() => setNodeGraphOpen(false)}
+                  onSelectNode={setSelectedNodeId}
+                  onInsertAfterNode={handleInsertAfterNode}
+                  onMoveNode={(id, x, y) =>
+                    mutateActiveSegment(
+                      (seg) => ({
+                        ...seg,
+                        nodes: seg.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
+                      }),
+                      800,
+                    )
+                  }
+                  onAddWire={handleAddWire}
+                  onRemoveWire={handleRemoveWire}
+                  onToggleNode={handleToggleNode}
+                  onDeleteNode={handleDeleteNode}
+                />
+              )}
+            </AnimatePresence>
+
+            <AnimatePresence>
+              {timelineOpen && (
+                <TimelineTrack
+                  tracks={tracks}
+                  videoSegments={videoSegments}
+                  audioSegments={audioSegments}
+                  selectedSegId={selectedSegId}
+                  selectedAudioId={selectedAudioId}
+                  playheadTime={playheadTime}
+                  totalDuration={totalDuration}
+                  isPlaying={isPlaying}
+                  canUndo={undoStack.length > 0}
+                  canRedo={redoStack.length > 0}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
+                  onAddTrack={handleAddTrack}
+                  onToggleTrackVisible={(trackId) => {
+                    pushHistory();
+                    setTracks((prev) => prev.map((t) => (t.id === trackId ? { ...t, visible: !t.visible } : t)));
+                  }}
+                  onToggleTrackMuted={(trackId) => {
+                    pushHistory();
+                    setTracks((prev) => prev.map((t) => (t.id === trackId ? { ...t, muted: !t.muted } : t)));
+                  }}
+                  onSelectVideoSeg={(id) => {
+                    setSelectedSegId(id);
+                    setSelectedAudioId(null);
+                    const seg = videoSegments.find((s) => s.id === id);
+                    if (seg?.nodes[0]) setSelectedNodeId(seg.nodes[0].id);
+                  }}
+                  onSelectAudioSeg={(id) => {
+                    setSelectedAudioId(id);
+                    setSelectedSegId(null);
+                  }}
+                  onSeek={handleSeek}
+                  onTogglePlay={() => setIsPlaying((p) => !p)}
+                  onSplitAtPlayhead={handleSplitAtPlayhead}
+                  onDetachAudio={handleDetachAudio}
+                  onToggleMuteSelected={handleToggleMuteSelected}
+                  onDeleteSelected={handleDeleteSelected}
+                  onMoveVideoSegment={handleMoveVideoSegment}
+                  onTrimVideoSegment={(id, nextIn, nextOut, nextStart) => {
+                    pushHistory(700);
+                    setVideoSegments((prev) =>
+                      prev.map((s) =>
+                        s.id === id
+                          ? { ...s, sourceIn: nextIn, sourceOut: nextOut, timelineStart: nextStart ?? s.timelineStart }
+                          : s,
+                      ),
+                    );
+                  }}
+                  onUpdateVideoSegment={(id, patch) => {
+                    pushHistory(400);
+                    setVideoSegments((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+                  }}
+                  onMoveAudioSegment={(id, nextStart, targetTrackId) => {
+                    pushHistory(700);
+                    setAudioSegments((prev) =>
+                      prev.map((a) =>
+                        a.id === id ? { ...a, timelineStart: nextStart, trackId: targetTrackId ?? a.trackId } : a,
+                      ),
+                    );
+                  }}
+                  onTrimAudioSegment={(id, nextIn, nextOut, nextStart) => {
+                    pushHistory(700);
+                    setAudioSegments((prev) =>
+                      prev.map((a) =>
+                        a.id === id ? { ...a, sourceIn: nextIn, sourceOut: nextOut, timelineStart: nextStart } : a,
+                      ),
+                    );
+                  }}
+                  onUpdateAudioSegment={(id, patch) => {
+                    pushHistory(400);
+                    setAudioSegments((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+                  }}
+                  onDuplicateToSubTrack={handleDuplicateToSubTrack}
+                  onDropExternalFileToTrack={handleDropExternalFileToTrack}
+                  onDropClipIdToTrack={handleDropClipIdToTrack}
+                  onToggleKeyframe={handleToggleKeyframe}
+                  onDeleteKeyframe={(segId, kfId) => {
+                    pushHistory();
+                    setVideoSegments((prev) =>
+                      prev.map((s) =>
+                        s.id === segId ? { ...s, keyframes: s.keyframes.filter((k) => k.id !== kfId) } : s,
+                      ),
+                    );
+                  }}
+                  onClose={() => setTimelineOpen(false)}
+                />
+              )}
+            </AnimatePresence>
+          </div>
+        )}
       </main>
 
       <BottomCommandDock

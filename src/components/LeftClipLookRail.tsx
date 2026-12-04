@@ -92,6 +92,7 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
       style={{
         width: 132,
         height: '100%',
+        minHeight: 0,
         padding: '10px 9px',
         display: 'flex',
         flexDirection: 'column',
@@ -156,6 +157,7 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           width: '100%',
           display: 'flex',
           flexDirection: 'column',
