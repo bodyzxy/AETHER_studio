@@ -20,7 +20,7 @@ interface CinemaViewportProps {
   onSplitChange: (pos: number) => void;
   onMaskTransform: (patch: Partial<NodeGradeParams>) => void;
   onPolygonVertexMove: (index: number, x: number, y: number) => void;
-  onDropFile: (file: File) => void;
+  onDropFile: (file: File, activate?: boolean) => void;
   onImportMedia: () => void;
   onBackendReady: (backend: ActiveBackend) => void;
   onScopesUpdate: (scopes: ScopeTelemetry | null) => void;
@@ -108,6 +108,24 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       };
       if (hasVfc && isPlaying) {
         vfcId = (mediaElement as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number }).requestVideoFrameCallback(onVfc);
+      } else if (!isPlaying && mediaElement.paused) {
+        if (mediaElement.readyState === 0) {
+          mediaElement.load();
+        }
+        const wasMuted = mediaElement.muted;
+        mediaElement.muted = true;
+        void mediaElement
+          .play()
+          .then(() => {
+            if (!isPlayingRef.current) {
+              mediaElement.pause();
+              mediaElement.muted = wasMuted;
+              forceDrawRef.current = true;
+            }
+          })
+          .catch(() => {
+            mediaElement.muted = wasMuted;
+          });
       }
 
       return () => {
@@ -171,8 +189,11 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       const playing = isPlayingRef.current;
 
       if (renderer && media) {
-        if (media instanceof HTMLVideoElement && media.readyState >= 2) {
-          const vt = media.currentTime;
+        if (media instanceof HTMLVideoElement) {
+          if (media.readyState < 2 || media.seeking || media.videoWidth === 0) {
+            if (media !== lastMedia) lastMedia = null;
+          } else {
+            const vt = media.currentTime;
           const sceneChanged = currScene !== lastScene || media !== lastMedia || forceDrawRef.current;
           const frameChanged = vt !== lastVideoTime;
 
@@ -204,8 +225,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             lastScopeSampleAt = now;
             const vw = media.videoWidth || 1280;
             const vh = media.videoHeight || 720;
-            const scopes = renderer.renderFrame(media, vw, vh, currScene, true);
-            if (scopes) onScopesUpdateRef.current(scopes);
+              const scopes = renderer.renderFrame(media, vw, vh, currScene, true);
+              if (scopes) onScopesUpdateRef.current(scopes);
+            }
           }
         } else if (media instanceof HTMLImageElement && media.complete) {
           const sceneChanged = currScene !== lastScene || media !== lastMedia || forceDrawRef.current;
@@ -367,8 +389,8 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       onDrop={(e) => {
         e.preventDefault();
         setDragOver(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) onDropFile(file);
+        const files = Array.from(e.dataTransfer.files ?? []);
+        files.forEach((file, idx) => onDropFile(file, idx === 0));
       }}
     >
       <div

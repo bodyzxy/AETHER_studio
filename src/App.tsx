@@ -765,7 +765,7 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const loadLocalFile = (file: File) => {
+  const loadLocalFile = (file: File, activate = true) => {
     const url = URL.createObjectURL(file);
     const isAudio = file.type.startsWith('audio/') || /\.(mp3|wav|aac|ogg|flac|m4a)$/i.test(file.name);
     const isVid = !isAudio && (file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v|mkv)$/i.test(file.name));
@@ -800,9 +800,8 @@ export const App: React.FC = () => {
     }
 
     ensureMediaLoaded(url, isVid, (_el, dur, w, h) => {
-      saveActiveClipWorkspace();
       const imported: ClipItem = {
-        id: `local-${Date.now()}`,
+        id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         name: file.name,
         subtitle: isVid ? 'Local Video' : 'Still Image',
         codec: `${w}×${h}`,
@@ -814,17 +813,33 @@ export const App: React.FC = () => {
       };
       const seg = makeInitialVideoSegment(imported);
       setClips((prev) => [imported, ...prev]);
-      setActiveClip(imported);
-      setTracks(createDefaultTracks());
-      setVideoSegments([seg]);
-      setSelectedSegId(seg.id);
-      setSelectedAudioId(null);
-      setSelectedNodeId(seg.nodes[0]?.id ?? '');
-      setAudioSegments([]);
-      setUndoStack([]);
-      setRedoStack([]);
-      setPlayheadTime(0);
-      setIsPlaying(false);
+
+      if (activate) {
+        saveActiveClipWorkspace();
+        setActiveClip(imported);
+        setTracks(createDefaultTracks());
+        setVideoSegments([seg]);
+        setSelectedSegId(seg.id);
+        setSelectedAudioId(null);
+        setSelectedNodeId(seg.nodes[0]?.id ?? '');
+        setAudioSegments([]);
+        setUndoStack([]);
+        setRedoStack([]);
+        setPlayheadTime(0);
+        setIsPlaying(false);
+      } else {
+        clipWorkspacesRef.current[imported.id] = {
+          tracks: createDefaultTracks(),
+          videoSegments: [seg],
+          audioSegments: [],
+          selectedSegId: seg.id,
+          selectedAudioId: null,
+          selectedNodeId: seg.nodes[0]?.id ?? '',
+          playheadTime: 0,
+          undoStack: [],
+          redoStack: [],
+        };
+      }
 
       if (isVid) populateSegmentThumbnails(url, dur);
     });
@@ -1424,11 +1439,12 @@ export const App: React.FC = () => {
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept="video/*,audio/*,image/*"
         style={{ display: 'none' }}
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) loadLocalFile(f);
+          const files = Array.from(e.target.files ?? []);
+          files.forEach((f, idx) => loadLocalFile(f, idx === 0));
           e.target.value = '';
         }}
       />
