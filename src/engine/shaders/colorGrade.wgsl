@@ -168,13 +168,13 @@ fn apply_5point_curve(l: f32, n: NodeUniform) -> f32 {
     let p4 = n.v6.x;
 
     if (x < 0.25) {
-        return mix(p0, p1, smoothstep(0.0, 0.25, x));
+        return mix(p0, p1, x * 4.0);
     } else if (x < 0.5) {
-        return mix(p1, p2, smoothstep(0.25, 0.5, x));
+        return mix(p1, p2, (x - 0.25) * 4.0);
     } else if (x < 0.75) {
-        return mix(p2, p3, smoothstep(0.5, 0.75, x));
+        return mix(p2, p3, (x - 0.5) * 4.0);
     }
-    return mix(p3, p4, smoothstep(0.75, 1.0, x));
+    return mix(p3, p4, (x - 0.75) * 4.0);
 }
 
 fn apply_film_lut(c: vec3<f32>, preset: i32) -> vec3<f32> {

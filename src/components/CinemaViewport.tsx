@@ -86,6 +86,40 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   useEffect(() => {
     forceDrawRef.current = true;
+    if (!mediaElement) return;
+    const markDirty = () => {
+      forceDrawRef.current = true;
+    };
+    if (mediaElement instanceof HTMLVideoElement) {
+      mediaElement.addEventListener('loadeddata', markDirty);
+      mediaElement.addEventListener('canplay', markDirty);
+      mediaElement.addEventListener('seeked', markDirty);
+
+      let vfcId = 0;
+      let cancelled = false;
+      const hasVfc = typeof (mediaElement as HTMLVideoElement & { requestVideoFrameCallback?: unknown }).requestVideoFrameCallback === 'function';
+      const onVfc = () => {
+        if (cancelled) return;
+        forceDrawRef.current = true;
+        vfcId = (mediaElement as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number }).requestVideoFrameCallback(onVfc);
+      };
+      if (hasVfc && isPlaying) {
+        vfcId = (mediaElement as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number }).requestVideoFrameCallback(onVfc);
+      }
+
+      return () => {
+        cancelled = true;
+        mediaElement.removeEventListener('loadeddata', markDirty);
+        mediaElement.removeEventListener('canplay', markDirty);
+        mediaElement.removeEventListener('seeked', markDirty);
+        if (hasVfc && vfcId) {
+          (mediaElement as HTMLVideoElement & { cancelVideoFrameCallback: (id: number) => void }).cancelVideoFrameCallback(vfcId);
+        }
+      };
+    } else {
+      mediaElement.addEventListener('load', markDirty);
+      return () => mediaElement.removeEventListener('load', markDirty);
+    }
   }, [scene, mediaElement, isPlaying]);
 
   useEffect(() => {

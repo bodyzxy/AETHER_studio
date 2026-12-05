@@ -6,18 +6,19 @@ export async function extractVideoThumbnails(
   videoUrl: string,
   durationSec: number,
   frameCount = 12,
+  onFirstFrame?: (dataUrl: string) => void,
 ): Promise<string[]> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
     video.src = videoUrl;
     video.muted = true;
     video.playsInline = true;
-    video.crossOrigin = 'anonymous';
+    video.preload = 'auto';
 
     const thumbs: string[] = [];
     const canvas = document.createElement('canvas');
-    canvas.width = 80;
-    canvas.height = 45;
+    canvas.width = 160;
+    canvas.height = 90;
     const ctx = canvas.getContext('2d');
 
     let index = 0;
@@ -37,8 +38,11 @@ export async function extractVideoThumbnails(
         finish();
         return;
       }
-      const targetTime = Math.min(safeDur - 0.05, (index / Math.max(1, frameCount - 1)) * safeDur);
-      video.currentTime = Math.max(0, targetTime);
+      const rawTime =
+        index === 0
+          ? Math.min(safeDur * 0.05, 0.15)
+          : Math.min(safeDur - 0.05, (index / Math.max(1, frameCount - 1)) * safeDur);
+      video.currentTime = Math.max(0.02, rawTime);
     };
 
     video.onloadeddata = () => {
@@ -50,7 +54,9 @@ export async function extractVideoThumbnails(
       if (ctx) {
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
         try {
-          thumbs.push(canvas.toDataURL('image/jpeg', 0.55));
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          thumbs.push(dataUrl);
+          if (index === 0) onFirstFrame?.(dataUrl);
         } catch {
           // Ignore tainted canvas
         }
@@ -61,6 +67,6 @@ export async function extractVideoThumbnails(
     };
 
     video.onerror = finish;
-    window.setTimeout(finish, 8000);
+    window.setTimeout(finish, 12000);
   });
 }

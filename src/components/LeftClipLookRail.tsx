@@ -225,11 +225,24 @@ export const LeftClipLookRail: React.FC<LeftClipLookRailProps> = ({
                   style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                 />
               )}
-              {clip.srcUrl && clip.isVideo && (
+              {clip.isVideo && clip.thumbnailUrl && (
+                <img
+                  src={clip.thumbnailUrl}
+                  alt={clip.name}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+              )}
+              {clip.srcUrl && clip.isVideo && !clip.thumbnailUrl && (
                 <video
                   src={clip.srcUrl}
                   muted
-                  preload="metadata"
+                  playsInline
+                  preload="auto"
+                  onLoadedData={(e) => {
+                    if (e.currentTarget.currentTime < 0.02) {
+                      e.currentTarget.currentTime = 0.05;
+                    }
+                  }}
                   style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                 />
               )}

@@ -125,6 +125,7 @@ export interface ClipItem {
   durationSec: number;
   isVideo: boolean;
   srcUrl?: string;
+  thumbnailUrl?: string;
   palette: [string, string, string];
   defaultNodes?: GradeNode[];
   defaultOutputInputs?: string[];

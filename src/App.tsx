@@ -176,12 +176,30 @@ export const App: React.FC = () => {
   const ensureMediaLoaded = useCallback((url: string, isVid: boolean, onReady?: (el: HTMLVideoElement | HTMLImageElement, dur: number, w: number, h: number) => void) => {
     const existing = mediaPoolRef.current.get(url);
     if (existing) {
-      if (existing instanceof HTMLVideoElement && existing.readyState >= 2) {
-        onReady?.(existing, existing.duration || 10, existing.videoWidth || 1920, existing.videoHeight || 1080);
+      if (existing instanceof HTMLVideoElement) {
+        if (existing.readyState >= 2) {
+          onReady?.(existing, existing.duration || 10, existing.videoWidth || 1920, existing.videoHeight || 1080);
+        } else if (onReady) {
+          const handleReady = () => {
+            existing.removeEventListener('loadeddata', handleReady);
+            existing.removeEventListener('canplay', handleReady);
+            setPoolTick((t) => t + 1);
+            onReady(existing, Number.isFinite(existing.duration) && existing.duration > 0 ? existing.duration : 10, existing.videoWidth || 1920, existing.videoHeight || 1080);
+          };
+          existing.addEventListener('loadeddata', handleReady);
+          existing.addEventListener('canplay', handleReady);
+        }
         return;
       }
-      if (existing instanceof HTMLImageElement && existing.complete) {
-        onReady?.(existing, 5, existing.naturalWidth || 1280, existing.naturalHeight || 720);
+      if (existing instanceof HTMLImageElement) {
+        if (existing.complete) {
+          onReady?.(existing, 5, existing.naturalWidth || 1280, existing.naturalHeight || 720);
+        } else if (onReady) {
+          existing.addEventListener('load', () => {
+            setPoolTick((t) => t + 1);
+            onReady(existing, 5, existing.naturalWidth || 1280, existing.naturalHeight || 720);
+          }, { once: true });
+        }
         return;
       }
     }
@@ -192,7 +210,7 @@ export const App: React.FC = () => {
       video.preload = 'auto';
       video.playsInline = true;
       video.muted = true;
-      video.style.cssText = 'width:2px;height:2px;opacity:0.001;pointer-events:none;';
+      video.style.cssText = 'width:16px;height:16px;opacity:0.01;pointer-events:none;';
       videoPoolContainerRef.current?.appendChild(video);
       mediaPoolRef.current.set(url, video);
 
@@ -685,11 +703,13 @@ export const App: React.FC = () => {
 
   const mountClipToViewport = useCallback(
     (clip: ClipItem) => {
-      if (activeClip?.id === clip.id) return;
+      if (activeClip?.id === clip.id && activeVisualState?.seg?.srcUrl === clip.srcUrl) return;
       saveActiveClipWorkspace();
 
       setIsPlaying(false);
       setActiveClip(clip);
+      lastAppliedSegIdRef.current = '';
+      manualSeekTokenRef.current += 1;
 
       const saved = clipWorkspacesRef.current[clip.id];
       if (saved) {
@@ -720,13 +740,20 @@ export const App: React.FC = () => {
         if (clip.srcUrl) ensureMediaLoaded(clip.srcUrl, clip.isVideo);
       }
     },
-    [activeClip?.id, ensureMediaLoaded, saveActiveClipWorkspace],
+    [activeClip?.id, activeVisualState?.seg?.srcUrl, ensureMediaLoaded, saveActiveClipWorkspace],
   );
 
   const populateSegmentThumbnails = useCallback((url: string, dur: number) => {
-    void extractVideoThumbnails(url, dur, 12).then((thumbs) => {
+    void extractVideoThumbnails(url, dur, 12, (firstThumb) => {
+      setClips((prev) =>
+        prev.map((c) => (c.srcUrl === url && !c.thumbnailUrl ? { ...c, thumbnailUrl: firstThumb } : c)),
+      );
+    }).then((thumbs) => {
       if (thumbs.length === 0) return;
       thumbCacheRef.current.set(url, thumbs);
+      setClips((prev) =>
+        prev.map((c) => (c.srcUrl === url && !c.thumbnailUrl ? { ...c, thumbnailUrl: thumbs[0] } : c)),
+      );
       setVideoSegments((prev) =>
         prev.map((s) => (s.srcUrl === url ? { ...s, thumbnails: thumbs } : s)),
       );
@@ -1391,7 +1418,7 @@ export const App: React.FC = () => {
       {/* Hidden DOM container hosting decoded video elements for all tracks */}
       <div
         ref={videoPoolContainerRef}
-        style={{ position: 'fixed', left: -20, top: -20, width: 4, height: 4, overflow: 'hidden', pointerEvents: 'none', opacity: 0.001 }}
+        style={{ position: 'fixed', left: 0, top: 0, width: 16, height: 16, zIndex: -1, overflow: 'hidden', pointerEvents: 'none', opacity: 0.01 }}
       />
 
       <input

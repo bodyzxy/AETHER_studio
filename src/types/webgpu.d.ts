@@ -54,7 +54,7 @@ interface GPUCommandEncoder {
 interface GPUQueue {
   copyExternalImageToTexture(
     source: { source: TexImageSource },
-    destination: { texture: GPUTexture },
+    destination: { texture: GPUTexture; colorSpace?: string },
     copySize: [number, number],
   ): void;
   writeBuffer(buffer: GPUBuffer, bufferOffset: number, data: BufferSource | ArrayBufferLike, dataOffset?: number, size?: number): void;
@@ -69,6 +69,7 @@ interface GPUQueue {
 
 interface GPUDevice {
   readonly queue: GPUQueue;
+  readonly limits?: { maxTextureDimension2D?: number };
   createShaderModule(descriptor: { code: string }): GPUShaderModule;
   createRenderPipeline(descriptor: unknown): GPURenderPipeline;
   createSampler(descriptor: { magFilter?: string; minFilter?: string; addressModeU?: string; addressModeV?: string; addressModeW?: string }): GPUSampler;
@@ -82,7 +83,7 @@ interface GPUDevice {
 }
 
 interface GPUCanvasContext {
-  configure(config: { device: GPUDevice; format: string; alphaMode?: string }): void;
+  configure(config: { device: GPUDevice; format: string; alphaMode?: string; colorSpace?: string }): void;
   getCurrentTexture(): GPUTexture;
 }
 
