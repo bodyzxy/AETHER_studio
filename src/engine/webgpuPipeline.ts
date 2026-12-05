@@ -921,11 +921,15 @@ export class GpuGradingRenderer {
   }
 
   private sampleScopesFromCanvas(): ScopeTelemetry | null {
+    return this.sampleScopesFromSource(this.canvas);
+  }
+
+  public sampleScopesFromSource(source: CanvasImageSource): ScopeTelemetry | null {
     if (!this.scopeCtx) return null;
     const w = this.scopeCanvas.width;
     const h = this.scopeCanvas.height;
     try {
-      this.scopeCtx.drawImage(this.canvas, 0, 0, w, h);
+      this.scopeCtx.drawImage(source, 0, 0, w, h);
       const img = this.scopeCtx.getImageData(0, 0, w, h).data;
       const paradeR = new Uint8Array(w);
       const paradeG = new Uint8Array(w);

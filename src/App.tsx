@@ -521,14 +521,22 @@ export const App: React.FC = () => {
 
         if (el.ended || el.currentTime >= vs.seg.sourceOut - 0.02) {
           const segEnd = vs.segTimelineStart + vs.segDur;
-          const nextPos = segEnd >= durTotal - 0.05 ? 0 : segEnd + 0.015;
+          if (segEnd >= durTotal - 0.05) {
+            playheadRef.current = durTotal;
+            manualSeekTokenRef.current += 1;
+            lastUiSync = now;
+            setPlayheadTime(durTotal);
+            setIsPlaying(false);
+            return;
+          }
+          const nextPos = segEnd + 0.015;
           playheadRef.current = nextPos;
           manualSeekTokenRef.current += 1;
           lastUiSync = now;
           setPlayheadTime(nextPos);
         } else {
           playheadRef.current = derivedTime;
-          if (now - lastUiSync >= 42) {
+          if (now - lastUiSync >= 80) {
             lastUiSync = now;
             setPlayheadTime(derivedTime);
           }
@@ -536,13 +544,15 @@ export const App: React.FC = () => {
       } else {
         const nextPos = playheadRef.current + dt;
         if (nextPos >= durTotal) {
-          playheadRef.current = 0;
+          playheadRef.current = durTotal;
           manualSeekTokenRef.current += 1;
           lastUiSync = now;
-          setPlayheadTime(0);
+          setPlayheadTime(durTotal);
+          setIsPlaying(false);
+          return;
         } else {
           playheadRef.current = nextPos;
-          if (now - lastUiSync >= 42) {
+          if (now - lastUiSync >= 80) {
             lastUiSync = now;
             setPlayheadTime(nextPos);
           }
@@ -1517,7 +1527,14 @@ export const App: React.FC = () => {
               eyedropperMode={eyedropperMode}
               onEyedropperPick={handleEyedropperPick}
               onCancelEyedropper={() => setEyedropperMode(null)}
-              onTogglePlay={() => setIsPlaying((p) => !p)}
+              onTogglePlay={() => {
+                if (!isPlaying && playheadRef.current >= totalDuration - 0.05) {
+                  playheadRef.current = 0;
+                  manualSeekTokenRef.current += 1;
+                  setPlayheadTime(0);
+                }
+                setIsPlaying((p) => !p);
+              }}
               onSeekZero={() => handleSeek(0)}
               onSplitChange={setSplitPosition}
               onMaskTransform={handleUpdateSelectedNodeParams}
@@ -1626,7 +1643,14 @@ export const App: React.FC = () => {
                     setSelectedSegId(null);
                   }}
                   onSeek={handleSeek}
-                  onTogglePlay={() => setIsPlaying((p) => !p)}
+                  onTogglePlay={() => {
+                if (!isPlaying && playheadRef.current >= totalDuration - 0.05) {
+                  playheadRef.current = 0;
+                  manualSeekTokenRef.current += 1;
+                  setPlayheadTime(0);
+                }
+                setIsPlaying((p) => !p);
+              }}
                   onSplitAtPlayhead={handleSplitAtPlayhead}
                   onDetachAudio={handleDetachAudio}
                   onToggleMuteSelected={handleToggleMuteSelected}

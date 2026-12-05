@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Pause, SkipBack, Maximize2, Minimize2, Upload, Pipette, RotateCw } from 'lucide-react';
 import { GpuGradingRenderer, type ActiveBackend, type ScopeTelemetry } from '../engine/webgpuPipeline';
 import type { ClipItem, EyedropperMode, GradeNode, GradeSceneState, NodeGradeParams } from '../types/grading';
@@ -63,6 +63,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   rendererRefExternal,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const videoHostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<GpuGradingRenderer | null>(null);
 
@@ -73,16 +74,76 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   const isVideo = mediaElement instanceof HTMLVideoElement;
 
+  const isNeutralScene = useMemo(() => {
+    if (scene.splitEnabled || (scene.transitionType ?? 0) !== 0) return false;
+    return scene.nodes.every((n) => {
+      if (!n.enabled) return true;
+      const p = n.params;
+      const curveNeutral =
+        Math.abs(p.curvePoints[0]) < 0.001 &&
+        Math.abs(p.curvePoints[1] - 0.25) < 0.001 &&
+        Math.abs(p.curvePoints[2] - 0.5) < 0.001 &&
+        Math.abs(p.curvePoints[3] - 0.75) < 0.001 &&
+        Math.abs(p.curvePoints[4] - 1) < 0.001;
+      const hslNeutral =
+        p.hueShift.every((v) => Math.abs(v) < 0.001) &&
+        p.hueSat.every((v) => Math.abs(v - 1) < 0.001) &&
+        p.hueLum.every((v) => Math.abs(v) < 0.001);
+      const wheelNeutral = (w: { r: number; g: number; b: number; master: number }) =>
+        Math.abs(w.r) < 0.001 && Math.abs(w.g) < 0.001 && Math.abs(w.b) < 0.001 && Math.abs(w.master) < 0.001;
+      return (
+        Math.abs(p.exposure) < 0.001 &&
+        Math.abs(p.contrast - 1) < 0.001 &&
+        Math.abs(p.saturation - 1) < 0.001 &&
+        Math.abs(p.temperature) < 0.001 &&
+        Math.abs(p.tint) < 0.001 &&
+        Math.abs(p.highlights) < 0.001 &&
+        Math.abs(p.shadows) < 0.001 &&
+        wheelNeutral(p.lift) &&
+        wheelNeutral(p.gamma) &&
+        wheelNeutral(p.gain) &&
+        (p.lutPresetId === 0 || p.lutIntensity < 0.001) &&
+        Math.abs(p.clarity) < 0.001 &&
+        p.sharpen < 0.001 &&
+        p.halation < 0.001 &&
+        p.filmGrain < 0.001 &&
+        p.vignette < 0.001 &&
+        !p.maskEnabled &&
+        curveNeutral &&
+        hslNeutral
+      );
+    });
+  }, [scene]);
+
+  const useNativeVideo = isVideo && isNeutralScene;
+
   const sceneRef = useRef(scene);
   const mediaRef = useRef(mediaElement);
   const isPlayingRef = useRef(isPlaying);
+  const useNativeVideoRef = useRef(useNativeVideo);
   const onScopesUpdateRef = useRef(onScopesUpdate);
   const forceDrawRef = useRef(true);
 
   sceneRef.current = scene;
   mediaRef.current = mediaElement;
   isPlayingRef.current = isPlaying;
+  useNativeVideoRef.current = useNativeVideo;
   onScopesUpdateRef.current = onScopesUpdate;
+
+  useEffect(() => {
+    const host = videoHostRef.current;
+    if (!host || !(mediaElement instanceof HTMLVideoElement)) return;
+    const prevParent = mediaElement.parentElement;
+    const prevCss = mediaElement.style.cssText;
+    mediaElement.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;';
+    host.appendChild(mediaElement);
+    return () => {
+      mediaElement.style.cssText = prevCss;
+      if (prevParent && mediaElement.parentElement === host) {
+        prevParent.appendChild(mediaElement);
+      }
+    };
+  }, [mediaElement]);
 
   useEffect(() => {
     forceDrawRef.current = true;
@@ -108,24 +169,6 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       };
       if (hasVfc && isPlaying) {
         vfcId = (mediaElement as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number }).requestVideoFrameCallback(onVfc);
-      } else if (!isPlaying && mediaElement.paused) {
-        if (mediaElement.readyState === 0) {
-          mediaElement.load();
-        }
-        const wasMuted = mediaElement.muted;
-        mediaElement.muted = true;
-        void mediaElement
-          .play()
-          .then(() => {
-            if (!isPlayingRef.current) {
-              mediaElement.pause();
-              mediaElement.muted = wasMuted;
-              forceDrawRef.current = true;
-            }
-          })
-          .catch(() => {
-            mediaElement.muted = wasMuted;
-          });
       }
 
       return () => {
@@ -204,30 +247,48 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             lastVideoTime = vt;
 
             const shouldSample = playing
-              ? now - lastScopeSampleAt >= 350
+              ? now - lastScopeSampleAt >= (useNativeVideoRef.current ? 450 : 350)
               : sceneChanged && !pendingPausedScope
                 ? now - lastScopeSampleAt >= 110
                 : false;
 
-            const vw = media.videoWidth || 1280;
-            const vh = media.videoHeight || 720;
-            const scopes = renderer.renderFrame(media, vw, vh, currScene, shouldSample);
-            if (shouldSample && scopes) {
-              lastScopeSampleAt = now;
-              pendingPausedScope = false;
-              onScopesUpdateRef.current(scopes);
-            } else if (!playing && sceneChanged) {
-              pendingPausedScope = true;
+            if (useNativeVideoRef.current) {
+              if (shouldSample) {
+                const scopes = renderer.sampleScopesFromSource(media);
+                if (scopes) {
+                  lastScopeSampleAt = now;
+                  pendingPausedScope = false;
+                  onScopesUpdateRef.current(scopes);
+                }
+              } else if (!playing && sceneChanged) {
+                pendingPausedScope = true;
+              }
+            } else {
+              const vw = media.videoWidth || 1280;
+              const vh = media.videoHeight || 720;
+              const scopes = renderer.renderFrame(media, vw, vh, currScene, shouldSample);
+              if (shouldSample && scopes) {
+                lastScopeSampleAt = now;
+                pendingPausedScope = false;
+                onScopesUpdateRef.current(scopes);
+              } else if (!playing && sceneChanged) {
+                pendingPausedScope = true;
+              }
             }
           } else if (!playing && pendingPausedScope && now - lastScopeSampleAt >= 110) {
             // Sample scopes once after rapid paused slider drags settle
             pendingPausedScope = false;
             lastScopeSampleAt = now;
-            const vw = media.videoWidth || 1280;
-            const vh = media.videoHeight || 720;
+            if (useNativeVideoRef.current) {
+              const scopes = renderer.sampleScopesFromSource(media);
+              if (scopes) onScopesUpdateRef.current(scopes);
+            } else {
+              const vw = media.videoWidth || 1280;
+              const vh = media.videoHeight || 720;
               const scopes = renderer.renderFrame(media, vw, vh, currScene, true);
               if (scopes) onScopesUpdateRef.current(scopes);
             }
+          }
           }
         } else if (media instanceof HTMLImageElement && media.complete) {
           const sceneChanged = currScene !== lastScene || media !== lastMedia || forceDrawRef.current;
@@ -435,16 +496,27 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           setDragPolyIdx(null);
         }}
       >
+        <div
+          ref={videoHostRef}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            opacity: useNativeVideo ? 1 : 0,
+          }}
+        />
         <canvas
           ref={canvasRef}
           width={1280}
           height={720}
           style={{
+            position: 'relative',
             width: '100%',
             height: '100%',
             objectFit: 'contain',
             display: 'block',
-            opacity: mediaElement ? 1 : 0,
+            opacity: mediaElement && !useNativeVideo ? 1 : 0,
+            pointerEvents: 'none',
           }}
         />
 
