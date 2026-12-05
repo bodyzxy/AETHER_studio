@@ -576,7 +576,8 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           width={1280}
           height={720}
           style={{
-            position: 'relative',
+            position: 'absolute',
+            inset: 0,
             zIndex: 2,
             width: '100%',
             height: '100%',
@@ -688,6 +689,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                   border: '1.5px dashed rgba(255, 255, 255, 0.92)',
                   boxShadow: '0 0 0 1px rgba(223, 27, 47, 0.78)',
                   cursor: 'move',
+                  zIndex: 15,
                 }}
               >
                 {/* Center Dot */}
@@ -808,6 +810,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                   background: 'rgba(255,255,255,0.9)',
                   boxShadow: '0 0 8px rgba(223,27,47,0.8)',
                   cursor: 'move',
+                  zIndex: 15,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -845,7 +848,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 <svg
                   viewBox="0 0 100 100"
                   preserveAspectRatio="none"
-                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
+                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 14 }}
                 >
                   <polygon
                     points={selectedNode.params.maskPolygon.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
@@ -900,6 +903,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 fontWeight: 580,
                 border: '1px solid rgba(255,255,255,0.28)',
                 pointerEvents: 'none',
+                zIndex: 16,
               }}
             >
               原片 Source
@@ -918,6 +922,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 fontWeight: 580,
                 border: '1px solid rgba(255,205,210,0.42)',
                 pointerEvents: 'none',
+                zIndex: 16,
               }}
             >
               调色 Grade
@@ -933,6 +938,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 background: 'var(--accent-red)',
                 boxShadow: '0 0 12px rgba(223, 27, 47, 0.65)',
                 pointerEvents: 'none',
+                zIndex: 16,
               }}
             >
               <div
@@ -995,6 +1001,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
               backdropFilter: 'blur(22px) saturate(160%)',
               border: '1px solid rgba(255, 255, 255, 0.9)',
               boxShadow: '0 10px 26px rgba(15, 23, 42, 0.16)',
+              zIndex: 30,
             }}
           >
             {isVideo ? (
