@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Play, Pause, SkipBack, Maximize2, Minimize2, Upload, Pipette, RotateCw } from 'lucide-react';
 import { GpuGradingRenderer, type ActiveBackend, type ScopeTelemetry } from '../engine/webgpuPipeline';
 import type { ClipItem, EyedropperMode, GradeNode, GradeSceneState, NodeGradeParams } from '../types/grading';
@@ -74,6 +74,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   const [dragPolyIdx, setDragPolyIdx] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [canvasPaintedMedia, setCanvasPaintedMedia] = useState<HTMLVideoElement | HTMLImageElement | null>(null);
+  const canvasPaintedMediaRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
+  canvasPaintedMediaRef.current = canvasPaintedMedia;
 
   const isVideo = mediaElement instanceof HTMLVideoElement;
 
@@ -159,9 +162,41 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     };
   }, [mediaElement]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     forceDrawRef.current = true;
-  }, [scene, activeCustomLut, mediaElement, isPlaying]);
+    const renderer = rendererRef.current;
+    if (!mediaElement || useNativeVideo) {
+      if (canvasPaintedMediaRef.current !== null) {
+        setCanvasPaintedMedia(null);
+      }
+      renderer?.clear();
+      return;
+    }
+
+    if (renderer) {
+      if (
+        mediaElement instanceof HTMLVideoElement &&
+        mediaElement.readyState >= 2 &&
+        !mediaElement.seeking &&
+        mediaElement.videoWidth > 0
+      ) {
+        renderer.setCustomLut(activeCustomLut);
+        renderer.renderFrame(mediaElement, mediaElement.videoWidth, mediaElement.videoHeight, scene, false);
+        if (canvasPaintedMediaRef.current !== mediaElement) {
+          setCanvasPaintedMedia(mediaElement);
+        }
+      } else if (mediaElement instanceof HTMLImageElement && mediaElement.complete && mediaElement.naturalWidth > 0) {
+        renderer.setCustomLut(activeCustomLut);
+        renderer.renderFrame(mediaElement, mediaElement.naturalWidth, mediaElement.naturalHeight, scene, false);
+        if (canvasPaintedMediaRef.current !== mediaElement) {
+          setCanvasPaintedMedia(mediaElement);
+        }
+      } else if (canvasPaintedMediaRef.current !== mediaElement) {
+        setCanvasPaintedMedia(null);
+        renderer.clear();
+      }
+    }
+  }, [scene, activeCustomLut, mediaElement, isPlaying, useNativeVideo]);
 
   useEffect(() => {
     if (!mediaElement) return;
@@ -181,7 +216,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         forceDrawRef.current = true;
         vfcId = (mediaElement as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number }).requestVideoFrameCallback(onVfc);
       };
-      if (hasVfc && isPlaying) {
+      if (hasVfc && isPlaying && !useNativeVideo) {
         vfcId = (mediaElement as HTMLVideoElement & { requestVideoFrameCallback: (cb: () => void) => number }).requestVideoFrameCallback(onVfc);
       }
 
@@ -198,7 +233,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       mediaElement.addEventListener('load', markDirty);
       return () => mediaElement.removeEventListener('load', markDirty);
     }
-  }, [mediaElement, isPlaying]);
+  }, [mediaElement, isPlaying, useNativeVideo]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -261,7 +296,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             lastVideoTime = vt;
 
             const shouldSample = playing
-              ? now - lastScopeSampleAt >= (useNativeVideoRef.current ? 450 : 350)
+              ? now - lastScopeSampleAt >= 750
               : sceneChanged && !pendingPausedScope
                 ? now - lastScopeSampleAt >= 110
                 : false;
@@ -281,8 +316,17 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
               renderer.setCustomLut(activeCustomLutRef.current);
               const vw = media.videoWidth || 1280;
               const vh = media.videoHeight || 720;
-              const scopes = renderer.renderFrame(media, vw, vh, currScene, shouldSample);
-              if (shouldSample && scopes) {
+              const scopes = renderer.renderFrame(media, vw, vh, currScene, !playing && shouldSample);
+              if (canvasPaintedMediaRef.current !== media) {
+                setCanvasPaintedMedia(media);
+              }
+              if (playing && shouldSample) {
+                const playScopes = renderer.sampleScopesFromSource(media);
+                if (playScopes) {
+                  lastScopeSampleAt = now;
+                  onScopesUpdateRef.current(playScopes);
+                }
+              } else if (!playing && shouldSample && scopes) {
                 lastScopeSampleAt = now;
                 pendingPausedScope = false;
                 onScopesUpdateRef.current(scopes);
@@ -317,6 +361,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             const iw = media.naturalWidth || 1280;
             const ih = media.naturalHeight || 720;
             const scopes = renderer.renderFrame(media, iw, ih, currScene, shouldSample);
+            if (canvasPaintedMediaRef.current !== media) {
+              setCanvasPaintedMedia(media);
+            }
             if (shouldSample && scopes) {
               lastScopeSampleAt = now;
               pendingPausedScope = false;
@@ -519,8 +566,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           style={{
             position: 'absolute',
             inset: 0,
+            zIndex: 1,
             pointerEvents: 'none',
-            opacity: useNativeVideo ? 1 : 0,
+            opacity: 1,
           }}
         />
         <canvas
@@ -529,11 +577,13 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           height={720}
           style={{
             position: 'relative',
+            zIndex: 2,
             width: '100%',
             height: '100%',
             objectFit: 'contain',
             display: 'block',
-            opacity: mediaElement && !useNativeVideo ? 1 : 0,
+            background: '#0b0e12',
+            opacity: mediaElement && !useNativeVideo && canvasPaintedMedia === mediaElement ? 1 : 0,
             pointerEvents: 'none',
           }}
         />

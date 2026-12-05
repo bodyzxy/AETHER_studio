@@ -406,13 +406,23 @@ export const App: React.FC = () => {
     [nodes, selectedNodeId],
   );
 
+  const renderSeg = activeVisualState?.seg ?? activeEditingSegment;
+  const renderTrackVisible = activeVisualState?.track ? activeVisualState.track.visible : true;
+  const rawLocalTime = activeVisualState?.localTime ?? 0;
+  const needsTimeVaryingScene = Boolean(
+    renderSeg &&
+      (renderSeg.keyframes.length > 0 ||
+        (renderSeg.transitionIn.kind !== 'none' && rawLocalTime < renderSeg.transitionIn.durationSec)),
+  );
+  const sceneTime = needsTimeVaryingScene ? rawLocalTime : -1;
+  const effectiveSelectedNodeId = selectedNode?.id ?? '';
+
   const scene: GradeSceneState = useMemo(() => {
-    const renderSeg = activeVisualState?.seg ?? activeEditingSegment;
-    const localTime = activeVisualState?.localTime ?? 0;
+    const localTime = sceneTime >= 0 ? sceneTime : 0;
     const baseNodes = renderSeg?.nodes ?? fallbackNodes;
     const baseOuts = renderSeg?.outputInputIds ?? [fallbackNodes[0]?.id ?? SOURCE_PORT_ID];
 
-    const kfValues = renderSeg ? interpolateKeyframes(renderSeg.keyframes, localTime) : null;
+    const kfValues = renderSeg && sceneTime >= 0 ? interpolateKeyframes(renderSeg.keyframes, localTime) : null;
     const animatedNodes = kfValues
       ? baseNodes.map((n, idx) =>
           idx === 0 || n.id === selectedNodeId
@@ -423,10 +433,10 @@ export const App: React.FC = () => {
 
     let trType = 0;
     let trProg = 1;
-    if (activeVisualState?.track && !activeVisualState.track.visible) {
+    if (!renderTrackVisible) {
       trType = 2;
       trProg = 0;
-    } else if (renderSeg && renderSeg.transitionIn.kind !== 'none' && localTime < renderSeg.transitionIn.durationSec) {
+    } else if (renderSeg && sceneTime >= 0 && renderSeg.transitionIn.kind !== 'none' && localTime < renderSeg.transitionIn.durationSec) {
       trType = TRANSITION_CODE[renderSeg.transitionIn.kind];
       trProg = Math.max(0, Math.min(1, localTime / Math.max(0.05, renderSeg.transitionIn.durationSec)));
     }
@@ -434,14 +444,14 @@ export const App: React.FC = () => {
     return {
       nodes: animatedNodes,
       outputInputIds: baseOuts,
-      selectedNodeId: selectedNode?.id ?? '',
+      selectedNodeId: effectiveSelectedNodeId,
       splitEnabled,
       splitPosition,
       grain: 0,
       transitionType: trType,
       transitionProgress: trProg,
     };
-  }, [activeEditingSegment, activeVisualState, fallbackNodes, selectedNode, selectedNodeId, splitEnabled, splitPosition]);
+  }, [effectiveSelectedNodeId, fallbackNodes, renderSeg, renderTrackVisible, sceneTime, selectedNodeId, splitEnabled, splitPosition]);
 
   const totalDuration = useMemo(() => {
     const mainTrack = tracks.find((t) => t.kind === 'video' && t.isMain);

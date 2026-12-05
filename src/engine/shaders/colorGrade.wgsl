@@ -133,6 +133,12 @@ fn get_band_val(a: vec4<f32>, b: vec4<f32>, idx: i32) -> f32 {
 }
 
 fn apply_hsl_secondary(c: vec3<f32>, n: NodeUniform) -> vec3<f32> {
+    let h_sum = dot(abs(n.v12), vec4<f32>(1.0)) + dot(abs(n.v13), vec4<f32>(1.0));
+    let s_sum = dot(abs(n.v14 - vec4<f32>(1.0)), vec4<f32>(1.0)) + dot(abs(n.v15 - vec4<f32>(1.0)), vec4<f32>(1.0));
+    let l_sum = dot(abs(n.v16), vec4<f32>(1.0)) + dot(abs(n.v17), vec4<f32>(1.0));
+    if (h_sum + s_sum + l_sum < 0.002) {
+        return c;
+    }
     var hsl = rgb_to_hsl(c);
     let weight = smoothstep(0.0, 0.08, hsl.y);
     if (weight < 0.001) {
