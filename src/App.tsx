@@ -32,7 +32,7 @@ import {
   type TransitionKind,
   type VideoSegment,
 } from './types/grading';
-import type { ActiveBackend, GpuGradingRenderer, ScopeTelemetry } from './engine/webgpuPipeline';
+import { GpuGradingRenderer, type ActiveBackend, type ScopeTelemetry } from './engine/webgpuPipeline';
 import {
   saveAndTranscodeVideo,
   saveBlobNativeOrBrowser,
@@ -473,6 +473,19 @@ export const App: React.FC = () => {
   activeVisualRef.current = activeVisualState;
   const mediaElRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
   mediaElRef.current = mediaEl;
+  const latestSceneRef = useRef<GradeSceneState>(scene);
+  latestSceneRef.current = scene;
+
+  const activeCustomLut = useMemo(() => {
+    const sel = scene.nodes.find((n) => n.id === scene.selectedNodeId);
+    const lutNode =
+      (sel?.enabled && sel.params.lutPresetId === 100 && sel.params.customLutId ? sel : undefined) ??
+      scene.nodes.find((n) => n.enabled && n.params.lutPresetId === 100 && n.params.customLutId);
+    if (!lutNode?.params.customLutId) return null;
+    return customLuts.find((l) => l.id === lutNode.params.customLutId) ?? null;
+  }, [customLuts, scene.nodes, scene.selectedNodeId]);
+  const latestCustomLutRef = useRef<ParsedCubeLut | null>(activeCustomLut);
+  latestCustomLutRef.current = activeCustomLut;
 
   useEffect(() => {
     if (!selectedNode) return;
@@ -485,17 +498,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
-    const lutNode =
-      (selectedNode?.enabled && selectedNode.params.lutPresetId === 100 && selectedNode.params.customLutId
-        ? selectedNode
-        : undefined) ??
-      nodes.find((n) => n.enabled && n.params.lutPresetId === 100 && n.params.customLutId) ??
-      (selectedNode?.params.lutPresetId === 100 ? selectedNode : undefined);
-    const activeCustomLut = lutNode?.params.customLutId
-      ? customLuts.find((l) => l.id === lutNode.params.customLutId) ?? null
-      : null;
     renderer.setCustomLut(activeCustomLut);
-  }, [customLuts, nodes, selectedNode]);
+  }, [activeCustomLut]);
 
   const lastAppliedSegIdRef = useRef<string | null>(null);
   const lastAppliedSeekTokenRef = useRef<number>(-1);
@@ -1292,7 +1296,9 @@ export const App: React.FC = () => {
     try {
       const w = mediaEl instanceof HTMLVideoElement ? mediaEl.videoWidth || 1280 : mediaEl.naturalWidth || 1280;
       const h = mediaEl instanceof HTMLVideoElement ? mediaEl.videoHeight || 720 : mediaEl.naturalHeight || 720;
-      const blob = await rendererRef.current.captureGradedBlob(mediaEl, w, h, scene, opts.mimeType, opts.quality);
+      rendererRef.current.setCustomLut(latestCustomLutRef.current);
+      const exportScene: GradeSceneState = { ...scene, splitEnabled: false };
+      const blob = await rendererRef.current.captureGradedBlob(mediaEl, w, h, exportScene, opts.mimeType, opts.quality);
       if (!blob) {
         setExportError('画面采集失败，请确认视频/图片已正常加载。');
         return;
@@ -1313,18 +1319,74 @@ export const App: React.FC = () => {
   const handleExportVideo = async (opts: VideoExportOptions) => {
     setExportError(null);
     setExportStatus(null);
-    const canvas = viewportCanvasRef.current;
-    if (!canvas || !(mediaEl instanceof HTMLVideoElement)) {
+    if (!(mediaEl instanceof HTMLVideoElement)) {
       setExportError('请先导入视频后再导出成片。');
       return;
     }
 
     setExportProgress(1);
     setIsPlaying(false);
+    playheadRef.current = 0;
+    lastAppliedSegIdRef.current = '';
+    manualSeekTokenRef.current += 1;
     setPlayheadTime(0);
 
+    const exportCanvas = document.createElement('canvas');
+    const exportRenderer = new GpuGradingRenderer(exportCanvas, {
+      forceWebGL2: true,
+      preserveDrawingBuffer: true,
+      maxRenderDim: 3840,
+    });
+    let exportRaf = 0;
+
     try {
-      const stream = canvas.captureStream(opts.fps);
+      await exportRenderer.init();
+
+      const firstSeg = videoSegments[0] ?? activeVisualRef.current?.seg;
+      const startSourceTime = firstSeg ? firstSeg.sourceIn : 0;
+      const startEl = (firstSeg?.srcUrl ? mediaPoolRef.current.get(firstSeg.srcUrl) : null) ?? mediaEl;
+      const startW = startEl instanceof HTMLVideoElement ? startEl.videoWidth || 1920 : startEl.naturalWidth || 1920;
+      const startH = startEl instanceof HTMLVideoElement ? startEl.videoHeight || 1080 : startEl.naturalHeight || 1080;
+
+      if (startEl instanceof HTMLVideoElement && Math.abs(startEl.currentTime - startSourceTime) > 0.02) {
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            startEl.removeEventListener('seeked', finish);
+            resolve();
+          };
+          startEl.addEventListener('seeked', finish, { once: true });
+          startEl.currentTime = startSourceTime;
+          window.setTimeout(finish, 400);
+        });
+      }
+
+      const drawExportFrame = () => {
+        const currMedia = mediaElRef.current;
+        if (!currMedia) return;
+        const currScene: GradeSceneState = { ...latestSceneRef.current, splitEnabled: false };
+        exportRenderer.setCustomLut(latestCustomLutRef.current);
+        if (currMedia instanceof HTMLVideoElement) {
+          if (currMedia.readyState >= 2 && currMedia.videoWidth > 0) {
+            exportRenderer.renderFrame(currMedia, currMedia.videoWidth, currMedia.videoHeight, currScene, false);
+          }
+        } else if (currMedia instanceof HTMLImageElement && currMedia.complete && currMedia.naturalWidth > 0) {
+          exportRenderer.renderFrame(currMedia, currMedia.naturalWidth, currMedia.naturalHeight, currScene, false);
+        }
+      };
+
+      exportRenderer.setCustomLut(latestCustomLutRef.current);
+      exportRenderer.renderFrame(
+        startEl,
+        startW,
+        startH,
+        { ...latestSceneRef.current, splitEnabled: false },
+        false,
+      );
+
+      const stream = exportCanvas.captureStream(opts.fps);
       const chunks: Blob[] = [];
       const recorder = new MediaRecorder(stream, {
         mimeType: opts.mimeType,
@@ -1340,6 +1402,12 @@ export const App: React.FC = () => {
           resolve(new Blob(chunks, { type: opts.mimeType }));
         };
       });
+
+      const exportLoop = () => {
+        drawExportFrame();
+        exportRaf = requestAnimationFrame(exportLoop);
+      };
+      exportRaf = requestAnimationFrame(exportLoop);
 
       recorder.start(200);
       setIsPlaying(true);
@@ -1359,6 +1427,8 @@ export const App: React.FC = () => {
         }, 100);
       });
 
+      cancelAnimationFrame(exportRaf);
+      exportRaf = 0;
       setIsPlaying(false);
       recorder.stop();
       const recordedBlob = await recordingDone;
@@ -1388,6 +1458,9 @@ export const App: React.FC = () => {
       setIsPlaying(false);
       setExportProgress(null);
       setExportError(`视频导出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (exportRaf) cancelAnimationFrame(exportRaf);
+      exportRenderer.dispose();
     }
   };
 

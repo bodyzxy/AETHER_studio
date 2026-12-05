@@ -519,9 +519,16 @@ void main() {
   outColor = vec4(finalCol, src.a);
 }`;
 
+export interface GpuRendererOptions {
+  forceWebGL2?: boolean;
+  preserveDrawingBuffer?: boolean;
+  maxRenderDim?: number;
+}
+
 export class GpuGradingRenderer {
   public backend: ActiveBackend = 'Canvas2D';
   private canvas: HTMLCanvasElement;
+  private options: GpuRendererOptions;
 
   private gpuDevice: GPUDevice | null = null;
   private gpuContext: GPUCanvasContext | null = null;
@@ -555,12 +562,24 @@ export class GpuGradingRenderer {
   private scopeCanvas: HTMLCanvasElement;
   private scopeCtx: CanvasRenderingContext2D | null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options: GpuRendererOptions = {}) {
     this.canvas = canvas;
+    this.options = options;
     this.scopeCanvas = document.createElement('canvas');
     this.scopeCanvas.width = 64;
     this.scopeCanvas.height = 36;
     this.scopeCtx = this.scopeCanvas.getContext('2d', { willReadFrequently: true });
+  }
+
+  public dispose() {
+    this.gpuTexture?.destroy();
+    this.gpuLutTex?.destroy();
+    this.gpuUniformBuffer?.destroy?.();
+    if (this.gl) {
+      if (this.glTex) this.gl.deleteTexture(this.glTex);
+      if (this.glLutTex) this.gl.deleteTexture(this.glLutTex);
+      if (this.glProgram) this.gl.deleteProgram(this.glProgram);
+    }
   }
 
   public setCustomLut(lut: ParsedCubeLut | null) {
@@ -572,7 +591,7 @@ export class GpuGradingRenderer {
   }
 
   async init(): Promise<ActiveBackend> {
-    if (typeof navigator !== 'undefined' && 'gpu' in navigator && navigator.gpu) {
+    if (!this.options.forceWebGL2 && typeof navigator !== 'undefined' && 'gpu' in navigator && navigator.gpu) {
       try {
         const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
         if (adapter) {
@@ -621,7 +640,7 @@ export class GpuGradingRenderer {
     }
 
     const gl = this.canvas.getContext('webgl2', {
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: Boolean(this.options.preserveDrawingBuffer),
       antialias: false,
       depth: false,
       stencil: false,
@@ -776,7 +795,9 @@ export class GpuGradingRenderer {
     this.frameCounter = (this.frameCounter + 1) % 1000;
     const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
     const displayMax = Math.max(1920, Math.round((this.canvas.clientWidth || 1280) * dpr));
-    const maxRenderDim = Math.min(this.maxTextureDim, Math.min(2560, displayMax));
+    const maxRenderDim = this.options.maxRenderDim
+      ? Math.min(this.maxTextureDim, this.options.maxRenderDim)
+      : Math.min(this.maxTextureDim, Math.min(2560, displayMax));
     const scale = Math.min(1, maxRenderDim / Math.max(sourceWidth, sourceHeight));
     const targetW = Math.max(2, Math.round(sourceWidth * scale));
     const targetH = Math.max(2, Math.round(sourceHeight * scale));
