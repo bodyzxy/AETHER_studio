@@ -536,8 +536,6 @@ export class GpuGradingRenderer {
   private gl: WebGL2RenderingContext | null = null;
   private glProgram: WebGLProgram | null = null;
   private glTex: WebGLTexture | null = null;
-  private glTexWidth = 0;
-  private glTexHeight = 0;
   private glLutTex: WebGLTexture | null = null;
   private glUniTex: WebGLUniformLocation | null = null;
   private glUniLut: WebGLUniformLocation | null = null;
@@ -693,19 +691,11 @@ export class GpuGradingRenderer {
     let rebuildBindGroup = false;
     if (!this.gpuTexture || this.texWidth !== sourceWidth || this.texHeight !== sourceHeight) {
       this.gpuTexture?.destroy();
-      try {
-        this.gpuTexture = this.gpuDevice.createTexture({
-          size: [sourceWidth, sourceHeight],
-          format: 'rgba16float',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-        });
-      } catch {
-        this.gpuTexture = this.gpuDevice.createTexture({
-          size: [sourceWidth, sourceHeight],
-          format: 'rgba8unorm',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-        });
-      }
+      this.gpuTexture = this.gpuDevice.createTexture({
+        size: [sourceWidth, sourceHeight],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      });
       this.texWidth = sourceWidth;
       this.texHeight = sourceHeight;
       rebuildBindGroup = true;
@@ -753,7 +743,10 @@ export class GpuGradingRenderer {
   ): ScopeTelemetry | null {
     if (sourceWidth === 0 || sourceHeight === 0) return null;
     this.frameCounter = (this.frameCounter + 1) % 1000;
-    const scale = Math.min(1, this.maxTextureDim / Math.max(sourceWidth, sourceHeight));
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const displayMax = Math.max(1920, Math.round((this.canvas.clientWidth || 1280) * dpr));
+    const maxRenderDim = Math.min(this.maxTextureDim, Math.min(2560, displayMax));
+    const scale = Math.min(1, maxRenderDim / Math.max(sourceWidth, sourceHeight));
     const targetW = Math.max(2, Math.round(sourceWidth * scale));
     const targetH = Math.max(2, Math.round(sourceHeight * scale));
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
@@ -827,12 +820,7 @@ export class GpuGradingRenderer {
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.glTex);
-      if (this.glTexWidth !== sourceWidth || this.glTexHeight !== sourceHeight) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sourceWidth, sourceHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        this.glTexWidth = sourceWidth;
-        this.glTexHeight = sourceHeight;
-      }
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
       gl.uniform1i(this.glUniTex, 0);
 
       gl.activeTexture(gl.TEXTURE1);

@@ -86,6 +86,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   useEffect(() => {
     forceDrawRef.current = true;
+  }, [scene, mediaElement, isPlaying]);
+
+  useEffect(() => {
     if (!mediaElement) return;
     const markDirty = () => {
       forceDrawRef.current = true;
@@ -120,7 +123,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       mediaElement.addEventListener('load', markDirty);
       return () => mediaElement.removeEventListener('load', markDirty);
     }
-  }, [scene, mediaElement, isPlaying]);
+  }, [mediaElement, isPlaying]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -180,7 +183,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             lastVideoTime = vt;
 
             const shouldSample = playing
-              ? now - lastScopeSampleAt >= 180
+              ? now - lastScopeSampleAt >= 350
               : sceneChanged && !pendingPausedScope
                 ? now - lastScopeSampleAt >= 110
                 : false;
