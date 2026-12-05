@@ -561,7 +561,9 @@ export class GpuGradingRenderer {
   }
 
   public setCustomLut(lut: ParsedCubeLut | null) {
-    this.activeLut = lut ?? createIdentityCubeLut(2);
+    const next = lut ?? createIdentityCubeLut(2);
+    if (this.activeLut.id === next.id && this.activeLut.size === next.size) return;
+    this.activeLut = next;
     this.uploadedLutKey = '';
     this.cachedUniforms = null;
   }

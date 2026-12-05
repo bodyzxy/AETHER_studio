@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Play, Pause, SkipBack, Maximize2, Minimize2, Upload, Pipette, RotateCw } from 'lucide-react';
 import { GpuGradingRenderer, type ActiveBackend, type ScopeTelemetry } from '../engine/webgpuPipeline';
 import type { ClipItem, EyedropperMode, GradeNode, GradeSceneState, NodeGradeParams } from '../types/grading';
+import type { ParsedCubeLut } from '../utils/cubeLutParser';
 import { GlassButton } from './GlassButton';
 
 interface CinemaViewportProps {
   scene: GradeSceneState;
+  customLuts: ParsedCubeLut[];
   selectedNode: GradeNode | undefined;
   activeClip: ClipItem | null;
   mediaElement: HTMLVideoElement | HTMLImageElement | null;
@@ -41,6 +43,7 @@ type MaskDragHandle = 'split' | 'mask-move' | 'mask-width' | 'mask-height' | 'ma
 
 export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   scene,
+  customLuts,
   selectedNode,
   activeClip,
   mediaElement,
@@ -117,7 +120,17 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   const useNativeVideo = isVideo && isNeutralScene;
 
+  const activeCustomLut = useMemo(() => {
+    const sel = scene.nodes.find((n) => n.id === scene.selectedNodeId);
+    const lutNode =
+      (sel?.enabled && sel.params.lutPresetId === 100 && sel.params.customLutId ? sel : undefined) ??
+      scene.nodes.find((n) => n.enabled && n.params.lutPresetId === 100 && n.params.customLutId);
+    if (!lutNode?.params.customLutId) return null;
+    return customLuts.find((l) => l.id === lutNode.params.customLutId) ?? null;
+  }, [customLuts, scene.nodes, scene.selectedNodeId]);
+
   const sceneRef = useRef(scene);
+  const activeCustomLutRef = useRef(activeCustomLut);
   const mediaRef = useRef(mediaElement);
   const isPlayingRef = useRef(isPlaying);
   const useNativeVideoRef = useRef(useNativeVideo);
@@ -125,6 +138,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   const forceDrawRef = useRef(true);
 
   sceneRef.current = scene;
+  activeCustomLutRef.current = activeCustomLut;
   mediaRef.current = mediaElement;
   isPlayingRef.current = isPlaying;
   useNativeVideoRef.current = useNativeVideo;
@@ -147,7 +161,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   useEffect(() => {
     forceDrawRef.current = true;
-  }, [scene, mediaElement, isPlaying]);
+  }, [scene, activeCustomLut, mediaElement, isPlaying]);
 
   useEffect(() => {
     if (!mediaElement) return;
@@ -264,6 +278,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 pendingPausedScope = true;
               }
             } else {
+              renderer.setCustomLut(activeCustomLutRef.current);
               const vw = media.videoWidth || 1280;
               const vh = media.videoHeight || 720;
               const scopes = renderer.renderFrame(media, vw, vh, currScene, shouldSample);
@@ -283,6 +298,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
               const scopes = renderer.sampleScopesFromSource(media);
               if (scopes) onScopesUpdateRef.current(scopes);
             } else {
+              renderer.setCustomLut(activeCustomLutRef.current);
               const vw = media.videoWidth || 1280;
               const vh = media.videoHeight || 720;
               const scopes = renderer.renderFrame(media, vw, vh, currScene, true);
@@ -297,6 +313,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             lastScene = currScene;
             lastMedia = media;
             const shouldSample = now - lastScopeSampleAt >= 110;
+            renderer.setCustomLut(activeCustomLutRef.current);
             const iw = media.naturalWidth || 1280;
             const ih = media.naturalHeight || 720;
             const scopes = renderer.renderFrame(media, iw, ih, currScene, shouldSample);
@@ -310,6 +327,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           } else if (pendingPausedScope && now - lastScopeSampleAt >= 110) {
             pendingPausedScope = false;
             lastScopeSampleAt = now;
+            renderer.setCustomLut(activeCustomLutRef.current);
             const iw = media.naturalWidth || 1280;
             const ih = media.naturalHeight || 720;
             const scopes = renderer.renderFrame(media, iw, ih, currScene, true);

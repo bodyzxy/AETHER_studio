@@ -476,6 +476,9 @@ export const App: React.FC = () => {
     const renderer = rendererRef.current;
     if (!renderer) return;
     const lutNode =
+      (selectedNode?.enabled && selectedNode.params.lutPresetId === 100 && selectedNode.params.customLutId
+        ? selectedNode
+        : undefined) ??
       nodes.find((n) => n.enabled && n.params.lutPresetId === 100 && n.params.customLutId) ??
       (selectedNode?.params.lutPresetId === 100 ? selectedNode : undefined);
     const activeCustomLut = lutNode?.params.customLutId
@@ -1518,6 +1521,7 @@ export const App: React.FC = () => {
           <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <CinemaViewport
               scene={scene}
+              customLuts={customLuts}
               selectedNode={selectedNode}
               activeClip={activeClip}
               mediaElement={mediaEl}
